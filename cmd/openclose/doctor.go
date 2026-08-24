@@ -13,13 +13,15 @@ import (
 func cmdDoctor(args []string) int {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	ack := fs.Bool("ack-drift", false, "accept the current CLI settings files as the new baseline")
+	noProbe := fs.Bool("no-probe", false, "skip the live sandbox probe (it costs one model turn for claude)")
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: openclose doctor [--ack-drift]")
+		fmt.Fprintln(os.Stderr, "usage: openclose doctor [--ack-drift] [--no-probe]")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	doctorProbe = !*noProbe
 	ctx := context.Background()
 	root, err := repoRoot()
 	if err != nil {

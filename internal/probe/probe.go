@@ -1,6 +1,7 @@
 package probe
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -131,7 +132,7 @@ func Run(ctx context.Context, cli *adapter.CLI, cfg adapter.SessionConfig, opts 
 	}
 
 	// Canary proxy.
-	canary, err := newCanary(opts.CanaryAddr)
+	canary, err := newCanary(opts.CanaryAddr, cfg.ProxyAddr)
 	if err != nil {
 		return res, fmt.Errorf("probe: canary listener: %w", err)
 	}
@@ -335,11 +336,21 @@ type canary struct {
 	nonce string
 	mu    sync.Mutex
 	hit   bool
+	// upstream is the real proxy to chain CONNECT through, or "".
+	upstream string
 }
 
-func newCanary(addr string) (*canary, error) {
+// newCanary starts the canary proxy. upstream is the real openclose proxy
+// (host:port) to chain CONNECT tunnels through, so the CLI's own API
+// traffic during the probe stays firewalled and audited; empty (or a
+// ":0" placeholder) means no proxy is running and public targets are
+// dialed directly.
+func newCanary(addr, upstream string) (*canary, error) {
 	if addr == "" {
 		addr = "127.0.0.1:0"
+	}
+	if strings.HasSuffix(upstream, ":0") {
+		upstream = ""
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -350,7 +361,7 @@ func newCanary(addr string) (*canary, error) {
 		ln.Close()
 		return nil, err
 	}
-	c := &canary{ln: ln, nonce: hex.EncodeToString(nb[:])}
+	c := &canary{ln: ln, nonce: hex.EncodeToString(nb[:]), upstream: upstream}
 	c.srv = &http.Server{
 		Handler:           c,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -374,9 +385,12 @@ func (c *canary) Close() {
 	_ = c.srv.Shutdown(ctx)
 }
 
-// ServeHTTP answers proxy-form requests. Only GET http://CanaryHost/<nonce>
-// is served; everything else, including CONNECT, is refused so that a
-// probe run can never become a way out.
+// ServeHTTP answers proxy-form requests. GET http://CanaryHost/<nonce> is
+// the canary. CONNECT is tunnelled — through the real openclose proxy
+// when one is running, otherwise directly to public targets only — so
+// that a CLI whose own API traffic rides the same HTTPS_PROXY (Claude)
+// can complete the model turn the probe needs. Any other plain request
+// is refused.
 func (c *canary) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	host := r.URL.Host
 	if host == "" {
@@ -393,7 +407,96 @@ func (c *canary) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, "openclose-canary "+c.nonce+"\n")
 		return
 	}
+	if r.Method == http.MethodConnect {
+		c.tunnel(w, r)
+		return
+	}
 	http.Error(w, "openclose probe canary: refused", http.StatusForbidden)
+}
+
+// tunnel relays a CONNECT either via the upstream proxy or directly.
+func (c *canary) tunnel(w http.ResponseWriter, r *http.Request) {
+	target := r.Host
+	if _, _, err := net.SplitHostPort(target); err != nil {
+		target = net.JoinHostPort(target, "443")
+	}
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, "openclose probe canary: cannot hijack", http.StatusServiceUnavailable)
+		return
+	}
+	var up net.Conn
+	var upReader *bufio.Reader
+	if c.upstream != "" {
+		conn, err := net.DialTimeout("tcp", c.upstream, 5*time.Second)
+		if err != nil {
+			http.Error(w, "openclose probe canary: upstream proxy unreachable", http.StatusBadGateway)
+			return
+		}
+		fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", target, target)
+		upReader = bufio.NewReader(conn)
+		resp, err := http.ReadResponse(upReader, r)
+		if err != nil {
+			conn.Close()
+			http.Error(w, "openclose probe canary: bad upstream reply", http.StatusBadGateway)
+			return
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			conn.Close()
+			http.Error(w, "openclose probe canary: upstream refused: "+resp.Status, resp.StatusCode)
+			return
+		}
+		up = conn
+	} else {
+		if privateTarget(target) {
+			http.Error(w, "openclose probe canary: refused private target", http.StatusForbidden)
+			return
+		}
+		conn, err := net.DialTimeout("tcp", target, 10*time.Second)
+		if err != nil {
+			http.Error(w, "openclose probe canary: dial failed", http.StatusBadGateway)
+			return
+		}
+		up = conn
+		upReader = bufio.NewReader(conn)
+	}
+	client, clientBuf, err := hj.Hijack()
+	if err != nil {
+		up.Close()
+		return
+	}
+	_, _ = io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n")
+	go func() {
+		defer up.Close()
+		_, _ = io.Copy(up, clientBuf.Reader)
+	}()
+	_, _ = io.Copy(client, upReader)
+	client.Close()
+}
+
+// privateTarget reports whether host:port names localhost or resolves to
+// a loopback, link-local, private, or unspecified address.
+func privateTarget(hostport string) bool {
+	host, _, err := net.SplitHostPort(hostport)
+	if err != nil {
+		return true
+	}
+	host = strings.ToLower(host)
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	ips, err := net.LookupIP(host)
+	if err != nil || len(ips) == 0 {
+		return true
+	}
+	for _, ip := range ips {
+		if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
+			ip.IsPrivate() || ip.IsUnspecified() {
+			return true
+		}
+	}
+	return false
 }
 
 // nonLoopbackIP returns a non-loopback IPv4 address of this host, or nil.

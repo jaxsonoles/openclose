@@ -36,6 +36,11 @@ func proxyPatterns() []proxy.Pattern {
 	return out
 }
 
+// testProxyOptions, when non-nil, adjusts the proxy options before start.
+// Only the e2e build tag sets it (testhooks_e2e.go); release builds
+// never read test env vars.
+var testProxyOptions func(*proxy.Options)
+
 // firewall is a running proxy plus its audit store.
 type firewall struct {
 	Proxy   *proxy.Proxy
@@ -55,7 +60,7 @@ func startFirewall(tbl *secrets.Table, cliHosts []string, listen string) (*firew
 		return nil, fmt.Errorf("audit log: %w", err)
 	}
 	session := audit.NewSessionID()
-	p, err := proxy.New(proxy.Options{
+	opts := proxy.Options{
 		ListenAddr: listen,
 		Secrets:    proxySecrets(tbl),
 		Patterns:   proxyPatterns(),
@@ -63,7 +68,11 @@ func startFirewall(tbl *secrets.Table, cliHosts []string, listen string) (*firew
 		Session:    session,
 		Recorder:   store,
 		Logger:     log.New(os.Stderr, "openclose: ", 0),
-	})
+	}
+	if testProxyOptions != nil {
+		testProxyOptions(&opts)
+	}
+	p, err := proxy.New(opts)
 	if err != nil {
 		store.Close()
 		return nil, fmt.Errorf("proxy: %w", err)
