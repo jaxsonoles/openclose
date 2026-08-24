@@ -10,7 +10,7 @@ import (
 
 func TestParseVersion(t *testing.T) {
 	cases := map[string][3]int{
-		"bubblewrap 0.11.1": {0, 11, 1},
+		"bubblewrap 0.11.1":     {0, 11, 1},
 		"2.1.241 (Claude Code)": {2, 1, 241},
 	}
 	for in, want := range cases {

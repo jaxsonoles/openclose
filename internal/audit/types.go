@@ -27,20 +27,20 @@ const (
 
 // Row is one audit record.
 type Row struct {
-	ID        int64
-	Time      time.Time
-	Session   string // ULID of the openclose run
-	Host      string
-	Method    string
-	Path      string // path only, never query values
-	Outcome   Outcome
-	Reason    string   // short machine-readable reason for Refused / TLSFailed
+	ID           int64
+	Time         time.Time
+	Session      string // ULID of the openclose run
+	Host         string
+	Method       string
+	Path         string // path only, never query values
+	Outcome      Outcome
+	Reason       string   // short machine-readable reason for Refused / TLSFailed
 	Placeholders []string // placeholder names seen in the request
 	Substituted  []string // secret names actually substituted
-	ReqBytes  int64
-	RespBytes int64
-	Status    int    // upstream status, or the 403 openclose returned
-	Client    string // SNI / process name for TLSFailed rows, else ""
-	PrevHash  string // hex sha256 of the previous row
-	Hash      string // hex sha256 of this row (excluding Hash itself)
+	ReqBytes     int64
+	RespBytes    int64
+	Status       int    // upstream status, or the 403 openclose returned
+	Client       string // SNI / process name for TLSFailed rows, else ""
+	PrevHash     string // hex sha256 of the previous row
+	Hash         string // hex sha256 of this row (excluding Hash itself)
 }

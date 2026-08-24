@@ -71,4 +71,3 @@ func TestRunRejectsUnknownForms(t *testing.T) {
 		t.Fatalf("expected exit 1 for one arg, got %d", rc)
 	}
 }
-

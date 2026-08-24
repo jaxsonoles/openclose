@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strings"
 
 	"github.com/jaxsonoles/openclose/internal/audit"
 	"github.com/jaxsonoles/openclose/internal/paths"
@@ -28,10 +29,22 @@ func proxySecrets(tbl *secrets.Table) proxy.StaticSecrets {
 	return out
 }
 
-func proxyPatterns() []proxy.Pattern {
+// proxyPatterns converts the egress patterns. A pattern that matches one
+// of the CLI's own credential prefixes (Claude: sk-ant-) is additionally
+// allowed toward every CLI host: the CLI authenticates to its vendor with
+// that credential (OAuth refresh on platform.claude.com, MCP proxy…) and
+// scrubbing it there breaks the CLI itself.
+func proxyPatterns(cliHosts, credentialPrefixes []string) []proxy.Pattern {
 	var out []proxy.Pattern
 	for _, p := range secrets.Patterns() {
-		out = append(out, proxy.Pattern{Name: p.Name, Regexp: p.Regexp, Hosts: p.Hosts, LogOnly: p.LogOnly})
+		hosts := append([]string(nil), p.Hosts...)
+		for _, prefix := range credentialPrefixes {
+			if p.Regexp.MatchString(prefix + strings.Repeat("A", 40)) {
+				hosts = append(hosts, cliHosts...)
+				break
+			}
+		}
+		out = append(out, proxy.Pattern{Name: p.Name, Regexp: p.Regexp, Hosts: hosts, LogOnly: p.LogOnly})
 	}
 	return out
 }
@@ -51,7 +64,7 @@ type firewall struct {
 
 // startFirewall ensures the state dirs and CA exist, opens the audit log,
 // and starts the proxy. cliHosts are the agent CLI's own API hosts.
-func startFirewall(tbl *secrets.Table, cliHosts []string, listen string) (*firewall, error) {
+func startFirewall(tbl *secrets.Table, cliHosts, credentialPrefixes []string, listen string) (*firewall, error) {
 	if err := paths.EnsureDirs(); err != nil {
 		return nil, fmt.Errorf("state dirs: %w", err)
 	}
@@ -63,7 +76,7 @@ func startFirewall(tbl *secrets.Table, cliHosts []string, listen string) (*firew
 	opts := proxy.Options{
 		ListenAddr: listen,
 		Secrets:    proxySecrets(tbl),
-		Patterns:   proxyPatterns(),
+		Patterns:   proxyPatterns(cliHosts, credentialPrefixes),
 		CLIHosts:   cliHosts,
 		Session:    session,
 		Recorder:   store,
