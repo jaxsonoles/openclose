@@ -34,3 +34,34 @@ type Secret struct {
 
 // Placeholder returns the placeholder for an environment variable name.
 func Placeholder(name string) string { return PlaceholderPrefix + name }
+
+// Var is one raw variable read from a .env file, before classification.
+type Var struct {
+	// Name is the environment variable name.
+	Name string
+	// Value is the raw value. Never logged.
+	Value string
+	// Source is the basename of the file the value came from (e.g. ".env").
+	Source string
+}
+
+// Warning is a non-fatal finding from classification that `doctor`
+// surfaces. It never carries a secret value.
+type Warning struct {
+	// Kind is a stable identifier; see the Warn* constants.
+	Kind string
+	// Name is the variable the warning is about.
+	Name string
+	// Message is a short human-readable explanation.
+	Message string
+}
+
+// Warning kinds.
+const (
+	// WarnURLUserinfo: a value is a URL embedding credentials
+	// (scheme://user:pass@host). It is exported in clear and not protected.
+	WarnURLUserinfo = "url-userinfo"
+	// WarnUnbound: a built-in secret whose binding host could not be
+	// resolved (e.g. SUPABASE_URL missing), so it is never substituted.
+	WarnUnbound = "unbound"
+)
