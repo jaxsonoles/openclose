@@ -13,6 +13,9 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+
+	"github.com/jaxsonoles/openclose/internal/shim"
 )
 
 const usage = `openclose — secret firewall and audit log for coding agents
@@ -35,6 +38,11 @@ type command func(args []string) int
 var commands = map[string]command{}
 
 func main() {
+	// Invoked through the `socat` symlink that run installs on PATH when
+	// socat is missing: behave as the minimal relay Claude's sandbox needs.
+	if filepath.Base(os.Args[0]) == shim.Name {
+		os.Exit(shim.Run(os.Args[1:]))
+	}
 	if len(os.Args) < 2 {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)

@@ -58,6 +58,19 @@ func SettingsHashes() string { return filepath.Join(StateDir(), "settings-hashes
 // PolicyFile is the append-only policy file (bind / allow / allow-read lines).
 func PolicyFile() string { return filepath.Join(ConfigDir(), "policy") }
 
+// ShimDir holds the `socat` symlink to the openclose binary that run puts
+// on PATH when socat is not installed. It lives under the cache dir, NOT
+// the state dir, because the sandbox must be able to read it.
+func ShimDir() string {
+	if v := os.Getenv("OPENCLOSE_SHIM_DIR"); v != "" {
+		return v
+	}
+	if v := os.Getenv("XDG_CACHE_HOME"); v != "" {
+		return filepath.Join(v, appName, "bin")
+	}
+	return filepath.Join(home(), ".cache", appName, "bin")
+}
+
 // EnsureDirs creates the state and config directories with 0700.
 func EnsureDirs() error {
 	for _, d := range []string{StateDir(), ConfigDir()} {
