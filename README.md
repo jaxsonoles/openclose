@@ -1,94 +1,212 @@
 # openclose
 
-A secret firewall and audit log that sits as the upstream HTTPS proxy behind
-Claude Code's and Codex's own sandboxes. openclose ships no sandbox of its
-own — it configures the CLI's existing sandbox and proxies its egress.
+A secrets firewall and audit log for AI coding agents.
 
-Single static Go binary, no telemetry, no API keys.
+Coding agents like Claude Code run shell commands, read your repo, and make
+HTTP requests on your behalf. If your `.env` holds a Stripe key, the agent
+can read it, paste it into a prompt that goes to the model provider, or
+`curl` it to any host a prompt injection asks for. openclose keeps the real
+secrets out of the agent's reach:
 
-## What it does
+- The agent only ever sees **placeholders** (`OC_SECRET_STRIPE_SECRET_KEY`),
+  never the real values.
+- A local HTTPS proxy swaps the real value in **only** on requests to the
+  host that secret is bound to (for example `api.stripe.com`).
+- Every request is **scanned** for real secret values and known credential
+  shapes, and anything headed to the wrong host is refused with a 403.
+- Every request is written to an **append-only, hash-chained SQLite log**,
+  so editing a past row is detectable.
 
-- `openclose run -- claude` configures the CLI's own sandbox: deny-read on
-  `.env*`, openclose's state, and home credential files; deny-write on the
-  CLI's settings files; a seeded network allowlist; itself as the upstream
-  HTTPS proxy.
-- Secrets from `.env` are exported into the CLI's environment as
-  `OC_SECRET_<NAME>` placeholders, never the real value.
-- Each secret is bound to an exact host. The proxy reveals the real value
-  only in requests to that host and scrubs real values out of anything
-  headed toward the model API.
-- Every request is logged to an append-only, hash-chained SQLite log.
+It ships as a single static Go binary. No telemetry, no API keys, no
+sandbox of its own: it configures the agent CLI's existing sandbox and
+becomes that sandbox's upstream proxy.
 
-## Status
+## Demo
 
-v0.1, Linux only, built from source. No installer, CI, or releases yet —
-distribution is deferred until a second user exists. See `TODOS.md` for
-what's deliberately cut and why.
+All values below are fake. The `.env` holds a demo key; `openclose env`
+shows what the agent's environment receives instead, and `bind` decides
+which host may ever see the real value.
 
-## Build
+![placeholders and host binding](docs/screenshots/placeholders-and-binding.png)
 
-Requires Go 1.27+.
+Through the proxy, the placeholder becomes the real value for `httpbin.org`
+(the bound host). The same placeholder toward `example.com`, the raw value
+pasted into a request body, and an AWS key that was never in `.env` are all
+refused.
 
-```
-export PATH=$HOME/.local/go/bin:$PATH   # if go isn't already on PATH
+![proxy substitution and blocked leaks](docs/screenshots/proxy-substitution-and-blocked-leaks.png)
+
+Every request lands in the audit log. Each row stores the hash of the row
+before it, so `log --verify` catches a row that was edited after the fact.
+
+![hash-chained audit log tamper check](docs/screenshots/audit-log-tamper-check.png)
+
+## How it works
+
+**Placeholders.** openclose reads the `.env*` files at the repo root and
+classifies each variable. A variable is treated as a secret when its name
+looks secret (`*_KEY`, `*_SECRET`, `*_TOKEN`, `*_PASSWORD`, `*_PRIVATE*`,
+or a built-in name such as `STRIPE_SECRET_KEY`), its value is at least 16
+characters, it has no client-bundle prefix (`NEXT_PUBLIC_`, `VITE_`, ...),
+and it is not a URL. Secrets are exported to the agent as
+`OC_SECRET_<NAME>`; everything else passes through unchanged.
+
+**Host binding.** Each secret is bound to exact hosts. Common names have
+built-in bindings (`STRIPE_SECRET_KEY` to `api.stripe.com`,
+`GITHUB_TOKEN` to `github.com` / `api.github.com`, Supabase keys to the host
+in `SUPABASE_URL`, and so on). `openclose bind NAME host` adds your own.
+AWS SigV4 credentials can never be bound, because a raw AWS key has no
+legitimate destination.
+
+**The proxy.** openclose generates a local CA and runs a TLS-intercepting
+proxy (Go `net/http` + `crypto/tls`). For each request it:
+
+- substitutes a placeholder with the real value only when the destination
+  matches that secret's binding (headers, path and query by default; bodies
+  only with `bind --body`);
+- scrubs real values back to placeholders on requests to the agent CLI's own
+  API (for example `api.anthropic.com`), so secrets don't end up in the
+  model's context;
+- refuses any request that carries a secret, or its placeholder, toward a
+  host it is not bound to (values are matched raw, JSON-escaped,
+  percent-encoded, and inside base64 runs);
+- scans for credential shapes that are not in `.env` at all (GitHub, Stripe,
+  Anthropic, Slack tokens and AWS access keys are blocked off their home
+  hosts; JWTs and private-key blocks are logged only);
+- refuses requests to private and link-local addresses, and request bodies
+  in encodings it cannot inspect.
+
+**Audit log.** Each request (allowed, substituted, scrubbed, refused, or a
+failed TLS handshake) becomes one row in a SQLite database (WAL mode, via
+the pure-Go `modernc.org/sqlite`). Each row stores the previous row's hash
+and its own hash over all fields. `openclose log --verify` walks the chain
+and names the first row that was modified.
+
+**Protected sessions.** `openclose run -- claude` puts it all together: it
+starts the proxy, writes a session settings file that configures Claude
+Code's own sandbox (deny-read on `.env*`, openclose's state, and common
+credential files such as `~/.ssh` and `~/.aws`; deny-write on the CLI's
+settings files; a seeded network allowlist; openclose as the upstream
+proxy), checks that the settings were not changed since the last session,
+runs a canary probe to confirm the sandbox actually routes traffic through
+the proxy, then launches the CLI with placeholders in its environment.
+
+## Install and build
+
+Requires Go 1.27+. Linux is the supported platform: protected sessions rely
+on Claude Code's Linux sandbox (bubblewrap).
+
+```sh
+git clone https://github.com/jaxsonoles/openclose
+cd openclose
 CGO_ENABLED=0 go build -o openclose ./cmd/openclose
 ```
 
-## Test
+There are no prebuilt releases yet.
+
+## Quickstart
+
+```sh
+openclose doctor                         # check bwrap, socat, CA, .env hygiene, CLI settings
+openclose env                            # see which variables become placeholders
+openclose bind MY_API_KEY api.example.com   # allow MY_API_KEY to reach that host
+openclose run -- claude                  # start Claude Code in a protected session
+openclose log                            # what went out, what was refused
+openclose log --refused                  # only refusals
+openclose log --verify                   # check the hash chain
+```
+
+To use the firewall without the session launcher, run the proxy on its own
+and point a shell at it:
+
+```sh
+openclose proxy --listen 127.0.0.1:8723
+# in another shell, using the exports it prints:
+export HTTPS_PROXY=http://127.0.0.1:8723
+eval "$(openclose env)"
+curl --cacert ~/.cache/openclose/ca.pem -H "Authorization: Bearer $MY_API_KEY" https://api.example.com/
+```
+
+All commands:
 
 ```
-go test ./...
-go vet ./...
-```
-
-End-to-end flows under real bwrap live in `e2e/` (build tag `e2e`); tests
-against an installed `claude` binary are behind build tag `realcli`.
-
-## Usage
-
-```
-openclose run -- <cli> [args...]   start a protected session (claude, codex)
+openclose run -- <cli> [args...]   start a protected session
 openclose proxy                    run the proxy alone; set HTTPS_PROXY yourself
 openclose env                      print the placeholder environment for this repo
 openclose bind NAME host [--body]  reveal secret NAME only to host
 openclose allow host               permit egress to host
 openclose allow-read path          let the agent read path
-openclose log [--refused]          show the audit log
+openclose log [--refused|--verify] show or verify the audit log
 openclose doctor [--ack-drift]     check the environment
 openclose version
 ```
 
-Typical use:
+State (CA key, audit log) lives in `~/.local/share/openclose`, policy in
+`~/.config/openclose/policy`, and the public CA certificate in
+`~/.cache/openclose`. The XDG variables are honored.
 
-```
-openclose run -- claude
+## Tests
+
+```sh
+go test ./...
+go vet ./...
 ```
 
-This starts Claude Code with its sandbox configured, secrets replaced by
-placeholders, and every request to the model API and any bound host
-logged.
+There are 111 unit and integration tests across 13 test files, including an
+in-process end-to-end test of the MITM proxy against a local TLS server.
+The `e2e/` package is a placeholder: the planned end-to-end flows under real
+bubblewrap are not in the repo yet. The test suite assumes Linux paths and
+file modes and does not pass on Windows.
+
+## Limitations and threat model
+
+openclose is v0.1 and has one user. Read this before trusting it.
+
+- **It relies on the agent's sandbox.** openclose does not sandbox anything
+  itself. If the CLI's sandbox is off, misconfigured, or escaped, the agent
+  can read `.env` directly or skip the proxy. `run` probes the sandbox before
+  each session, and `doctor` checks the pieces, but a sandbox bug is out of
+  scope.
+- **Only Claude Code is supported.** A Codex adapter exists but its sandbox
+  contract is unverified, so `run` refuses it.
+- **Linux only.** macOS (Seatbelt) is not supported yet.
+- **The audit log is tamper-evident, not tamper-proof.** The hash chain
+  catches edits to individual rows, but the log is unsigned and lives on the
+  same disk as the rest of your files. Someone who can rewrite the whole
+  database can rebuild a valid chain. Signing rows and anchoring the chain
+  head off the machine is future work.
+- **Only HTTP(S) egress is covered.** MCP servers that speak stdio, and any
+  other channel that does not go through the proxy, are not scanned.
+- **Scanning is best-effort.** A secret that is split across requests,
+  hashed, encrypted, or encoded some way other than JSON, percent-encoding,
+  or base64 will not be recognized. Bodies over the 8 MiB buffering cap are
+  scanned through a sliding window but cannot be rewritten.
+- **The proxy terminates TLS.** It holds a local CA private key. Protect
+  `~/.local/share/openclose` (doctor warns if its permissions are loose).
 
 ## Layout
 
 ```
-cmd/openclose/     main + subcommands, stdlib flag only, no CLI framework
-internal/paths/    state dir (~/.local/share/openclose), config dir (~/.config/openclose)
-internal/secrets/  dotenv parse, classify, built-in binding table, placeholders, env injection
-internal/policy/   ~/.config/openclose/policy read/append; refuses under OC_SANDBOX=1
-internal/proxy/    MITM proxy: CA, leaf cache, substitution, scan, caps, TLS-failure log
-internal/audit/    append-only SQLite (modernc.org/sqlite, WAL), prev-row hash, log read
-internal/adapter/  one CLI struct per agent CLI (claude, codex); fakecli/ for tests
-internal/settings/ session settings file generation, start/end hashing, drift
-internal/probe/    sandbox enforcement probe + config-hash cache
-internal/doctor/   environment checks, drift ack, recovery
-e2e/               fakecli flows under bwrap
+cmd/openclose/     main and subcommands (stdlib flag, no CLI framework)
+internal/secrets/  .env discovery, classification, built-in bindings, placeholders
+internal/policy/   the policy file (bind / allow / allow-read)
+internal/proxy/    MITM proxy: CA, substitution, scanning, refusal
+internal/audit/    append-only, hash-chained SQLite log
+internal/adapter/  per-CLI knowledge (claude, codex) behind a registry
+internal/settings/ session settings file, start/end hashing, drift detection
+internal/probe/    sandbox enforcement probe and its cache
+internal/doctor/   environment checks
+internal/shim/     minimal socat stand-in for Claude's sandbox bridge
+internal/paths/    state, config and cache directories
 ```
 
-`internal/adapter` is the only package that knows CLI-specific details; the
-proxy never imports secrets directly and receives them through
-`proxy.SecretSource`. See `CLAUDE.md` for the binding import rules.
+`CLAUDE.md` has the import rules that keep this layout honest (for example,
+`proxy` never imports `secrets`; it gets secrets through an interface).
 
-## Design
+## How it was built
 
-Full design doc and review live outside this repo; `CLAUDE.md` has the
-build/test contract and layout rules that are binding for contributions.
+openclose was built with Claude Code as the main pair programmer. The repo's
+`CLAUDE.md` is the contract the agents worked under: build and test
+commands, package boundaries, and what not to build. Several packages were
+developed in parallel agent worktrees and merged (visible in the history),
+and commits carry a `Co-Authored-By` trailer for the model.
