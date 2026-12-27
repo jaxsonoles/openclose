@@ -25,7 +25,7 @@ internal/adapter/  one CLI struct per agent CLI (claude, codex); fakecli/ for te
 internal/settings/ session settings file generation, start/end hashing, drift
 internal/probe/    sandbox enforcement probe + config-hash cache
 internal/doctor/   environment checks, drift ack, recovery
-e2e/               fakecli flows under bwrap
+e2e/               reserved for fakecli flows under bwrap; no tests yet
 ```
 
 - `internal/adapter` is the **only** package that knows CLI specifics.

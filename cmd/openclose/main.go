@@ -5,7 +5,7 @@
 //	openclose env                      print the placeholder environment
 //	openclose bind NAME host [--body]  bind a secret to an exact host
 //	openclose allow host               allow an egress host
-//	openclose allow-read path          widen the deny-read set
+//	openclose allow-read path          let the agent read a denied path
 //	openclose log [--refused]          read the audit log
 //	openclose doctor [--ack-drift]     environment checks
 package main
@@ -22,7 +22,7 @@ const usage = `openclose — secret firewall and audit log for coding agents
 
 usage: openclose <command> [args]
 
-  run -- <cli> [args...]   start a protected session (claude, codex)
+  run -- <cli> [args...]   start a protected session (claude)
   proxy                    run the proxy alone; set HTTPS_PROXY yourself
   env                      print the placeholder environment for this repo
   bind NAME host [--body]  reveal secret NAME only to host

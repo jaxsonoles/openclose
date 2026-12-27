@@ -8,11 +8,11 @@ can read it, paste it into a prompt that goes to the model provider, or
 `curl` it to any host a prompt injection asks for. openclose keeps the real
 secrets out of the agent's reach:
 
-- The agent only ever sees **placeholders** (`OC_SECRET_STRIPE_SECRET_KEY`),
-  never the real values.
+- Detected secrets are replaced with **placeholders**
+  (`OC_SECRET_STRIPE_SECRET_KEY`) in the agent's environment.
 - A local HTTPS proxy swaps the real value in **only** on requests to the
   host that secret is bound to (for example `api.stripe.com`).
-- Every request is **scanned** for real secret values and known credential
+- Every HTTP(S) request is **scanned** for real secret values and known credential
   shapes, and anything headed to the wrong host is refused with a 403.
 - Every request is written to an **append-only, hash-chained SQLite log**,
   so editing a past row is detectable.
@@ -164,19 +164,25 @@ openclose is v0.1 and has one user. Read this before trusting it.
 
 - **It relies on the agent's sandbox.** openclose does not sandbox anything
   itself. If the CLI's sandbox is off, misconfigured, or escaped, the agent
-  can read `.env` directly or skip the proxy. `run` probes the sandbox before
-  each session, and `doctor` checks the pieces, but a sandbox bug is out of
-  scope.
+  can read `.env` directly or skip the proxy. `run` probes the sandbox when
+  the configuration changes or the last pass is over 7 days old (`--no-probe`
+  skips it), and `doctor` checks the pieces, but a sandbox bug is out of scope.
+- **Some secrets are not detected.** URLs with an embedded password (such as
+  `DATABASE_URL`) and values under 16 characters are passed to the agent
+  unchanged. openclose prints a warning for the URLs.
+- **Responses are not scrubbed.** If a bound host echoes the real value back,
+  as httpbin does in the demo, the agent sees it.
 - **Only Claude Code is supported.** A Codex adapter exists but its sandbox
   contract is unverified, so `run` refuses it.
 - **Linux only.** macOS (Seatbelt) is not supported yet.
 - **The audit log is tamper-evident, not tamper-proof.** The hash chain
-  catches edits to individual rows, but the log is unsigned and lives on the
+  catches edits to individual rows, but not deletion of the newest ones, and the log is unsigned and lives on the
   same disk as the rest of your files. Someone who can rewrite the whole
   database can rebuild a valid chain. Signing rows and anchoring the chain
   head off the machine is future work.
 - **Only HTTP(S) egress is covered.** MCP servers that speak stdio, and any
-  other channel that does not go through the proxy, are not scanned.
+  other channel that does not go through the proxy, are not scanned. WebSocket
+  frames are tunnelled unscanned after the handshake.
 - **Scanning is best-effort.** A secret that is split across requests,
   hashed, encrypted, or encoded some way other than JSON, percent-encoding,
   or base64 will not be recognized. Bodies over the 8 MiB buffering cap are

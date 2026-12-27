@@ -1,4 +1,3 @@
-// Package e2e runs the seven end-to-end flows against fakecli under real
-// bwrap. Tests against the installed claude binary are behind the realcli
-// build tag and are run locally only.
+// Package e2e is reserved for end-to-end flows against fakecli under real
+// bwrap. It holds no tests yet.
 package e2e
