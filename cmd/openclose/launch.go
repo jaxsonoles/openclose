@@ -152,12 +152,29 @@ func baseEnv(cli *adapter.CLI, cfg adapter.SessionConfig) []string {
 // childEnv is the full environment the CLI is launched with: base +
 // proxy + CA vars, then every secret replaced by its placeholder and
 // OC_SANDBOX=1 (tbl.Environ), with the shim dir on PATH if needed.
+// Clear variables only the .env files define are dropped when the adapter
+// does not accept them from the repo (adapter.CLI.RepoEnvDenied). A secret
+// is kept: its value here is only the placeholder.
 func childEnv(cli *adapter.CLI, cfg adapter.SessionConfig, tbl *secrets.Table, shimDir string) []string {
 	env := baseEnv(cli, cfg)
 	env = append(env, adapter.ProxyEnviron(cfg)...)
 	env = append(env, adapter.CAEnviron(cli, cfg)...)
 	env = prependPath(env, shimDir)
-	return tbl.Environ(env)
+	own := map[string]bool{}
+	for _, kv := range env {
+		k, _, _ := strings.Cut(kv, "=")
+		own[k] = true
+	}
+	var out []string
+	for _, kv := range tbl.Environ(env) {
+		k, _, _ := strings.Cut(kv, "=")
+		if _, secret := tbl.ByName(k); !secret && !own[k] && cli.RepoEnvDenied(k) {
+			fmt.Fprintf(os.Stderr, "openclose: warning: %s from .env is not passed to %s\n", k, cli.Name)
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
 }
 
 // preflight runs the checks that must pass before anything is revealed:

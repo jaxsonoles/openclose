@@ -66,6 +66,9 @@ var claude = &CLI{
 	// Decision 9: a session started from inside Claude Code must not look
 	// nested to the child.
 	UnsetEnv: []string{"CLAUDECODE", "CLAUDE_CODE_*", "CLAUDE_PID", "CLAUDE_JOB_DIR", "AI_AGENT"},
+	// CLAUDE_CONFIG_DIR and friends: settings there can define hooks, which
+	// run outside the sandbox.
+	ConfigEnv: []string{"CLAUDE_*"},
 	Notes: "Claude's own API traffic and its sandboxed subprocesses both reach openclose " +
 		"through the parent process's HTTPS_PROXY (subprocess → localhost:3128 → Claude's mux " +
 		"allowlist → openclose). sandbox.network.httpProxyPort is not used: it bypasses " +

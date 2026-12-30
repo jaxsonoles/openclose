@@ -86,6 +86,20 @@ func ProxyEnviron(cfg SessionConfig) []string {
 	}
 }
 
+// repoEnvDeny are variables that make a shell, a process or git load code
+// or configuration from wherever the variable points.
+var repoEnvDeny = []string{
+	"LD_*", "DYLD_*",
+	"PATH", "HOME", "XDG_CONFIG_HOME",
+	"BASH_ENV", "PROMPT_COMMAND", "PS1", "PS2", "PS4",
+	"NODE_OPTIONS", "BUN_OPTIONS",
+	"GIT_*",
+}
+
+// DefaultRepoEnvDenied reports whether env var name is never taken from a
+// repo's .env files, whatever the CLI (see CLI.RepoEnvDenied).
+func DefaultRepoEnvDenied(name string) bool { return matchEnv(repoEnvDeny, name) }
+
 // homeDenyRead are the credential files and directories under $HOME the
 // agent must never read, relative to home.
 var homeDenyRead = []string{

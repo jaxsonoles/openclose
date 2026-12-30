@@ -49,7 +49,10 @@ looks secret (`*_KEY`, `*_SECRET`, `*_TOKEN`, `*_PASSWORD`, `*_PRIVATE*`,
 or a built-in name such as `STRIPE_SECRET_KEY`), its value is at least 16
 characters, it has no client-bundle prefix (`NEXT_PUBLIC_`, `VITE_`, ...),
 and it is not a URL. Secrets are exported to the agent as
-`OC_SECRET_<NAME>`; everything else passes through unchanged.
+`OC_SECRET_<NAME>`; everything else passes through unchanged, except
+non-secret names that would make a shell or the CLI load code or settings
+(`PATH`, `LD_*`, `NODE_OPTIONS`, `GIT_*`, ...), which are skipped with a
+warning; so are `CLAUDE_*` names when launching Claude Code.
 
 **Host binding.** Each secret is bound to exact hosts. Common names have
 built-in bindings (`STRIPE_SECRET_KEY` to `api.stripe.com`,
@@ -152,7 +155,7 @@ go test ./...
 go vet ./...
 ```
 
-There are 111 unit and integration tests across 13 test files, including an
+There are 115 unit and integration tests across 14 test files, including an
 in-process end-to-end test of the MITM proxy against a local TLS server.
 The `e2e/` package is a placeholder: the planned end-to-end flows under real
 bubblewrap are not in the repo yet. The test suite assumes Linux paths and

@@ -291,6 +291,54 @@ func TestProxyPlaceholderToForeignHost403(t *testing.T) {
 	}
 }
 
+// A shared front end routes on the Host header, not on the CONNECT target.
+func TestProxyHostHeaderMismatch403(t *testing.T) {
+	h := newHarness(t)
+	c := h.client(h.caPool)
+	send := func(host string, hdr map[string]string) int {
+		t.Helper()
+		req, err := http.NewRequest("GET", "https://api.stripe.example/v1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = host
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return resp.StatusCode
+	}
+	const auth = "Bearer OC_SECRET_STRIPE_SECRET_KEY"
+	if got := send("evil.example", map[string]string{"Authorization": auth}); got != 403 {
+		t.Errorf("other Host: status %d", got)
+	}
+	if got := send("evil.example", map[string]string{"Authorization": auth, "Connection": "Upgrade", "Upgrade": "websocket"}); got != 403 {
+		t.Errorf("other Host, websocket: status %d", got)
+	}
+	h.noRecv()
+	for i := 1; i <= 2; i++ {
+		if row := h.rec.wait(t, i); row.Outcome != audit.Refused || row.Reason != ReasonPlaceholderToUnboundHost {
+			t.Errorf("row %d = %+v", i, row)
+		}
+	}
+
+	// The same host spelled differently, and a request without a secret, pass.
+	if got := send("API.stripe.example:443", map[string]string{"Authorization": auth}); got != 200 {
+		t.Errorf("same Host: status %d", got)
+	}
+	if got := h.recv().Header.Get("Authorization"); got != "Bearer "+stripeVal {
+		t.Errorf("same Host: upstream Authorization = %q", got)
+	}
+	if got := send("evil.example", nil); got != 200 {
+		t.Errorf("other Host, no secret: status %d", got)
+	}
+}
+
 func TestProxyScrubRealValueToCLIHost(t *testing.T) {
 	h := newHarness(t)
 	body := `{"messages":[{"role":"user","content":"my key is ` + stripeVal + `"}]}`
