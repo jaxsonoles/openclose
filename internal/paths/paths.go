@@ -71,7 +71,7 @@ func ProbeCache() string { return filepath.Join(StateDir(), "probe-cache.json") 
 // SettingsHashes records the end-of-session hashes of the CLI settings files.
 func SettingsHashes() string { return filepath.Join(StateDir(), "settings-hashes.json") }
 
-// PolicyFile is the append-only policy file (bind / allow / allow-read lines).
+// PolicyFile is the append-only policy file (bind / allow / allow-http / allow-read lines).
 func PolicyFile() string { return filepath.Join(ConfigDir(), "policy") }
 
 // ShimDir holds the `socat` symlink to the openclose binary that run puts

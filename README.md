@@ -58,11 +58,17 @@ warning; so are `CLAUDE_*` names when launching Claude Code.
 built-in bindings (`STRIPE_SECRET_KEY` to `api.stripe.com`,
 `GITHUB_TOKEN` to `github.com` / `api.github.com`, Supabase keys to the host
 in `SUPABASE_URL`, and so on). `openclose bind NAME host` adds your own.
+`SUPABASE_URL` and `STREAM_API_URL` only count when they are in the same
+`.env*` file as the key, and never in an example or template file. If yours
+are in different files, bind the key yourself.
 AWS SigV4 credentials can never be bound, because a raw AWS key has no
 legitimate destination.
 
 **The proxy.** openclose generates a local CA and runs a TLS-intercepting
-proxy (Go `net/http` + `crypto/tls`). For each request it:
+proxy (Go `net/http` + `crypto/tls`). Each proxy makes a random login when it
+starts and answers 407 to clients that do not send it, so other users of the
+machine cannot use it. Clients read the login from the proxy URL in their
+environment. These 407s are not in the audit log. For each request it:
 
 - substitutes a placeholder with the real value only when the destination
   matches that secret's binding (headers, path and query by default; bodies
@@ -76,8 +82,11 @@ proxy (Go `net/http` + `crypto/tls`). For each request it:
 - scans for credential shapes that are not in `.env` at all (GitHub, Stripe,
   Anthropic, Slack tokens and AWS access keys are blocked off their home
   hosts; JWTs and private-key blocks are logged only);
-- refuses requests to private and link-local addresses, and request bodies
-  in encodings it cannot inspect.
+- refuses to send a secret over plain `http://`, unless you allow it for that
+  host with `openclose allow-http host`;
+- refuses requests to private, link-local, shared (`100.64.0.0/10`, which
+  Tailscale uses) and cloud metadata addresses, and request bodies in
+  encodings it cannot inspect.
 
 **Audit log.** Each request (allowed, substituted, scrubbed, refused, or a
 failed TLS handshake) becomes one row in a SQLite database (WAL mode, via
@@ -125,7 +134,7 @@ and point a shell at it:
 ```sh
 openclose proxy --listen 127.0.0.1:8723
 # in another shell, using the exports it prints:
-export HTTPS_PROXY=http://127.0.0.1:8723
+export HTTPS_PROXY=http://openclose:<login>@127.0.0.1:8723   # new login on every start
 eval "$(openclose env)"
 curl --cacert ~/.cache/openclose/ca.pem -H "Authorization: Bearer $MY_API_KEY" https://api.example.com/
 ```
@@ -138,6 +147,7 @@ openclose proxy                    run the proxy alone; set HTTPS_PROXY yourself
 openclose env                      print the placeholder environment for this repo
 openclose bind NAME host [--body]  reveal secret NAME only to host
 openclose allow host               permit egress to host
+openclose allow-http host          let bound secrets go to host over plain http
 openclose allow-read path          let the agent read path
 openclose log [--refused|--verify] show or verify the audit log
 openclose doctor [--ack-drift]     check the environment
@@ -155,7 +165,7 @@ go test ./...
 go vet ./...
 ```
 
-There are 115 unit and integration tests across 14 test files, including an
+There are 126 unit and integration tests across 16 test files, including an
 in-process end-to-end test of the MITM proxy against a local TLS server.
 The `e2e/` package is a placeholder: the planned end-to-end flows under real
 bubblewrap are not in the repo yet. The test suite assumes Linux paths and
@@ -183,6 +193,11 @@ openclose is v0.1 and has one user. Read this before trusting it.
   same disk as the rest of your files. Someone who can rewrite the whole
   database can rebuild a valid chain. Signing rows and anchoring the chain
   head off the machine is future work.
+- **The proxy login does not stop your own processes.** Anything that runs as
+  you outside the sandbox can read it from the agent's environment. Keep the
+  proxy URL out of command lines (`curl -x ...`), which every user can see.
+- **Private and tailnet hosts are out of reach.** There is no setting that lets
+  the agent reach them through the proxy.
 - **Only HTTP(S) egress is covered.** MCP servers that speak stdio, and any
   other channel that does not go through the proxy, are not scanned. WebSocket
   frames are tunnelled unscanned after the handshake.
@@ -198,7 +213,7 @@ openclose is v0.1 and has one user. Read this before trusting it.
 ```
 cmd/openclose/     main and subcommands (stdlib flag, no CLI framework)
 internal/secrets/  .env discovery, classification, built-in bindings, placeholders
-internal/policy/   the policy file (bind / allow / allow-read)
+internal/policy/   the policy file (bind / allow / allow-http / allow-read)
 internal/proxy/    MITM proxy: CA, substitution, scanning, refusal
 internal/audit/    append-only, hash-chained SQLite log
 internal/adapter/  per-CLI knowledge (claude, codex) behind a registry
