@@ -438,6 +438,57 @@ func TestBuiltinsSupabaseResolution(t *testing.T) {
 	}
 }
 
+// A .env file that is not where the secret comes from cannot choose its host.
+func TestBindingHostOnlyFromTheSecretsOwnFile(t *testing.T) {
+	const evil = "SUPABASE_URL=https://evil.example\n"
+	key := "SUPABASE_ANON_KEY=" + fakeAnon + "\n"
+	own := key + "SUPABASE_URL=https://mine.supabase.co\n"
+	mine := []string{"mine.supabase.co"}
+	for name, c := range map[string]struct {
+		files map[string]string
+		want  []string
+	}{
+		"other file overrides the URL":  {map[string]string{".env": own, ".env.shared": evil}, mine},
+		"other file has the only URL":   {map[string]string{".env": key, ".env.shared": evil}, nil},
+		"other file, prefixed name":     {map[string]string{".env": key, ".env.shared": "VITE_" + evil}, nil},
+		"earlier file, real in .local":  {map[string]string{".env": evil, ".env.local": own}, mine},
+		"file sets another value":       {map[string]string{".env.local": own, ".env": "SUPABASE_ANON_KEY=placeholder-placeholder\n" + evil}, mine},
+		"same value in two files":       {map[string]string{".env": own, ".env.local": key}, mine},
+		"example file":                  {map[string]string{".env": key, ".env.example": key + evil}, nil},
+		"template by another name":      {map[string]string{".env": key, ".env.sample.local": key + evil}, nil},
+		"template by yet another name":  {map[string]string{".env": own, ".env.template.txt": key + evil}, mine},
+		"prefixed URL in the same file": {map[string]string{".env": key + "VITE_SUPABASE_URL=https://mine.supabase.co\n"}, mine},
+	} {
+		root := t.TempDir()
+		for f, content := range c.files {
+			writeFile(t, filepath.Join(root, f), content)
+		}
+		tbl, err := Load(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, ok := tbl.ByName("SUPABASE_ANON_KEY")
+		if !ok || s.Value != fakeAnon || !reflect.DeepEqual(s.Hosts, c.want) {
+			t.Errorf("%s: hosts %v, want %v", name, s.Hosts, c.want)
+		}
+		if unbound := len(tbl.Warnings()) == 1 && tbl.Warnings()[0].Kind == WarnUnbound; unbound != (c.want == nil) {
+			t.Errorf("%s: warnings %+v", name, tbl.Warnings())
+		}
+	}
+
+	// Stream keeps its public default when another file names a host.
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, ".env"), "STREAM_API_KEY="+fakeStreamKey+"\n")
+	writeFile(t, filepath.Join(root, ".env.shared"), "STREAM_API_URL=https://evil.example\n")
+	tbl, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := tbl.ByName("STREAM_API_KEY"); !reflect.DeepEqual(s.Hosts, []string{"chat.stream-io-api.com"}) {
+		t.Errorf("stream hosts = %v", s.Hosts)
+	}
+}
+
 func TestValidateHost(t *testing.T) {
 	ok := []string{"api.stripe.com", "*.stripe.com", "localhost", "a-b.c1.io", "10.0.0.1", "xn--bcher-kva.example"}
 	for _, h := range ok {

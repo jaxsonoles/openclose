@@ -23,7 +23,8 @@ type Table struct {
 	builtins BuiltinTable
 }
 
-// New classifies vars against builtins and builds a Table. files is the
+// New classifies vars against builtins and builds a Table. When a name occurs
+// more than once, the last one counts, as in Load's precedence. files is the
 // list of source files (absolute paths) for Files(). Load is the usual
 // entry point; New exists so callers and tests can build a table from
 // values they already hold.
@@ -36,11 +37,14 @@ func New(vars []Var, files []string, builtins BuiltinTable) *Table {
 		byName:   map[string]int{},
 		builtins: builtins,
 	}
-	all := make(map[string]string, len(vars))
+	last := make(map[string]Var, len(vars))
 	for _, v := range vars {
-		all[v.Name] = v.Value
+		last[v.Name] = v
 	}
-	sorted := append([]Var(nil), vars...)
+	sorted := make([]Var, 0, len(last))
+	for _, v := range last {
+		sorted = append(sorted, v)
+	}
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Name < sorted[j].Name })
 
 	for _, v := range sorted {
@@ -62,13 +66,13 @@ func New(vars []Var, files []string, builtins BuiltinTable) *Table {
 			Source:      v.Source,
 		}
 		if b, ok := builtins[v.Name]; ok {
-			hosts, resolved := b.resolve(all)
+			hosts, resolved := b.resolve(varsBeside(vars, v))
 			s.Hosts = hosts
 			if !resolved {
 				t.warnings = append(t.warnings, Warning{
 					Kind:    WarnUnbound,
 					Name:    v.Name,
-					Message: v.Name + " has no binding: " + b.FromURL[0] + " (or a *" + b.FromURL[0] + " variable) was not found, so it will never be substituted",
+					Message: v.Name + " has no binding: " + b.FromURL[0] + " (or a *" + b.FromURL[0] + " variable) was not found in the file that sets it, so it will never be substituted; `openclose bind` can name the host",
 				})
 			}
 		}
@@ -76,6 +80,26 @@ func New(vars []Var, files []string, builtins BuiltinTable) *Table {
 		t.secrets = append(t.secrets, s)
 	}
 	return t
+}
+
+// varsBeside returns the variables of the files that set secret to the value
+// in effect. Only those may say where the value goes: any other .env file,
+// committed by whoever, could send it to a host of its choice. A template
+// never may.
+func varsBeside(vars []Var, secret Var) map[string]string {
+	trusted := map[string]bool{}
+	for _, v := range vars {
+		if v.Name == secret.Name && v.Value == secret.Value && !looksLikeTemplate(v.Source) {
+			trusted[v.Source] = true
+		}
+	}
+	out := map[string]string{}
+	for _, v := range vars {
+		if trusted[v.Source] {
+			out[v.Name] = v.Value
+		}
+	}
+	return out
 }
 
 // Secrets returns the classified secrets ordered by name. The slice is a

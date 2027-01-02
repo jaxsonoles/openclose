@@ -13,7 +13,7 @@ import (
 // Exactly one of Hosts, FromURL or NeverBind is meaningful:
 //   - Hosts: static exact hosts.
 //   - FromURL: the host is taken from the URL held in the first variable
-//     named here that is present; if none is, any variable whose name ends
+//     named here that is present in a file that also sets the secret; if none is, any variable whose name ends
 //     with the first entry (e.g. EXPO_PUBLIC_SUPABASE_URL for SUPABASE_URL)
 //     is tried in name order; if still nothing, Fallback is used; if that is
 //     empty too the secret stays unbound and a WarnUnbound is recorded.
@@ -66,8 +66,8 @@ func (t BuiltinTable) NeverBind(name string) bool {
 	return t[name].NeverBind
 }
 
-// resolve returns the hosts for a built-in name given every variable read
-// from the .env files. ok is false when the name has a FromURL rule that
+// resolve returns the hosts for a built-in name given the variables that may
+// name one (see varsBeside). ok is false when the name has a FromURL rule that
 // could not be satisfied.
 func (b Binding) resolve(vars map[string]string) (hosts []string, ok bool) {
 	if b.NeverBind {
