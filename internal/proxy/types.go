@@ -74,6 +74,9 @@ type Options struct {
 	// CLIHosts are the agent CLI's own API hosts (e.g. api.anthropic.com):
 	// real values toward them are scrubbed to placeholders.
 	CLIHosts []string
+	// PlainHTTPHosts are the hosts (patterns as in Secret.Hosts) that may
+	// get secrets over unencrypted http. Loopback always may.
+	PlainHTTPHosts []string
 	// Session is the ULID of this openclose run, written to every row.
 	Session string
 	// Recorder receives audit rows; nil disables auditing.

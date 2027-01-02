@@ -44,6 +44,8 @@ type Policy struct {
 	Binds []Bind
 	// Allows are egress hosts added to the CLI allowlist.
 	Allows []string
+	// AllowHTTP are hosts that may get their secrets over plain http.
+	AllowHTTP []string
 	// AllowReads are absolute paths removed from the deny-read set.
 	AllowReads []string
 }
@@ -102,6 +104,14 @@ func Parse(r io.Reader) (Policy, error) {
 				return Policy{}, bad(err.Error())
 			}
 			p.Allows = append(p.Allows, fields[1])
+		case "allow-http":
+			if len(fields) != 2 {
+				return Policy{}, bad("want `allow-http host`")
+			}
+			if err := secrets.ValidateBinding(fields[1]); err != nil {
+				return Policy{}, bad(err.Error())
+			}
+			p.AllowHTTP = append(p.AllowHTTP, fields[1])
 		case "allow-read":
 			if len(fields) != 2 {
 				return Policy{}, bad("want `allow-read /abs/path`")
@@ -167,6 +177,17 @@ func AppendAllow(path, host string) error {
 	}
 	return appendLine(path, "allow "+host, func(p Policy) bool {
 		return contains(p.Allows, host)
+	})
+}
+
+// AppendAllowHTTP appends `allow-http host`. Same refusal and idempotency
+// rules as AppendBind; the host is validated like a binding.
+func AppendAllowHTTP(path, host string) error {
+	if err := secrets.ValidateBinding(host); err != nil {
+		return fmt.Errorf("allow-http: %w", err)
+	}
+	return appendLine(path, "allow-http "+host, func(p Policy) bool {
+		return contains(p.AllowHTTP, host)
 	})
 }
 

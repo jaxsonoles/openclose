@@ -69,6 +69,10 @@ func isLocalhostName(host string) bool {
 	return host == "localhost" || strings.HasSuffix(host, ".localhost")
 }
 
+func isLoopbackHost(host string) bool {
+	return isLocalhostName(host) || net.ParseIP(host).IsLoopback()
+}
+
 func normalizeHost(host string) string {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	return strings.Trim(host, "[]")

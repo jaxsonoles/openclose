@@ -34,7 +34,7 @@ func cmdProxy(args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	tbl, _, err := loadTable(root)
+	tbl, pol, err := loadTable(root)
 	if err != nil {
 		return fail(err)
 	}
@@ -44,7 +44,7 @@ func cmdProxy(args []string) int {
 			hosts = append(hosts, h)
 		}
 	}
-	fw, err := startFirewall(tbl, hosts, nil, *listen)
+	fw, err := startFirewall(tbl, pol, hosts, nil, *listen)
 	if err != nil {
 		return fail(err)
 	}

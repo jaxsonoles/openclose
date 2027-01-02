@@ -4,6 +4,7 @@
 //
 //	bind NAME host [--body]
 //	allow host
+//	allow-http host
 //	allow-read /abs/path
 //
 // Every mutating call refuses when OC_SANDBOX=1 is set (i.e. from inside an

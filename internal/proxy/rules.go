@@ -21,6 +21,7 @@ const (
 	ReasonBodyTooLargeForScrub     = "body-too-large-for-scrub"
 	ReasonPatternToUnboundHost     = "pattern-to-unbound-host:" // + name
 	ReasonPrivateAddress           = "private-address"
+	ReasonPlainHTTP                = "secret-over-plain-http"
 	ReasonUnsupportedEncoding      = "unsupported-encoding"
 	ReasonUpstreamError            = "upstream-error"
 )
@@ -113,6 +114,19 @@ func refusalBody(token, host string) string {
 	return fmt.Sprintf("openclose: refused: %s may not be sent to %s\n", token, host)
 }
 
+// plainHTTPSuffix marks a host reached without TLS (see Proxy.screenHost). No
+// binding matches the marked name, so no secret can go there.
+const plainHTTPSuffix = " (plain http)"
+
+// refuseUnbound refuses token toward host, which is not in bound. It says so
+// when the missing TLS is the only thing wrong.
+func refuseUnbound(reason, token string, bound []string, host string) action {
+	if h, plain := strings.CutSuffix(host, plainHTTPSuffix); plain && hostMatches(bound, h) {
+		reason = ReasonPlainHTTP
+	}
+	return action{kind: actRefuse, reason: reason, body: refusalBody(token, host)}
+}
+
 // actKind is what to do about one finding.
 type actKind int
 
@@ -147,7 +161,7 @@ func (r *ruleset) decide(v *verdict, f Finding, host string, loc location, strea
 			v.placeholder(s.Placeholder + "(raw)")
 			return action{kind: actAllow}
 		default:
-			return action{kind: actRefuse, reason: ReasonSecretToUnboundHost, body: refusalBody(s.Placeholder, host)}
+			return refuseUnbound(ReasonSecretToUnboundHost, s.Placeholder, s.Hosts, host)
 		}
 
 	case FindingPlaceholder:
@@ -173,7 +187,7 @@ func (r *ruleset) decide(v *verdict, f Finding, host string, loc location, strea
 		case hostMatches(r.cliHosts, host):
 			return action{kind: actAllow}
 		default:
-			return action{kind: actRefuse, reason: ReasonPlaceholderToUnboundHost, body: refusalBody(s.Placeholder, host)}
+			return refuseUnbound(ReasonPlaceholderToUnboundHost, s.Placeholder, s.Hosts, host)
 		}
 
 	case FindingPattern:
@@ -193,7 +207,7 @@ func (r *ruleset) decide(v *verdict, f Finding, host string, loc location, strea
 			v.placeholder(token)
 			return action{kind: actScrub, replacement: token}
 		default:
-			return action{kind: actRefuse, reason: ReasonPatternToUnboundHost + p.Name, body: refusalBody(token, host)}
+			return refuseUnbound(ReasonPatternToUnboundHost+p.Name, token, p.Hosts, host)
 		}
 	}
 	return action{kind: actAllow}

@@ -22,7 +22,7 @@ func testSecrets() []Secret {
 		{Name: "SLASHY", Value: slashyVal, Placeholder: "OC_SECRET_SLASHY"},
 		{Name: "DUP_A", Value: dupVal, Placeholder: "OC_SECRET_DUP_A"},
 		{Name: "DUP_B", Value: dupVal, Placeholder: "OC_SECRET_DUP_B"},
-		{Name: "PLAIN_KEY", Value: "plain_PPPPPPPPPPPPPPPPPPPP", Placeholder: "OC_SECRET_PLAIN_KEY", Hosts: []string{"plain.example"}},
+		{Name: "PLAIN_KEY", Value: "plain_PPPPPPPPPPPPPPPPPPPP", Placeholder: "OC_SECRET_PLAIN_KEY", Hosts: []string{"plain.example", "plain.localhost"}},
 	}
 }
 

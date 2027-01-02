@@ -149,6 +149,7 @@ func newHarness(t *testing.T) *harness {
 		hostMap[host] = tlsUp.Listener.Addr().String()
 	}
 	hostMap["plain.example"] = plainUp.Listener.Addr().String()
+	hostMap["plain.localhost"] = plainUp.Listener.Addr().String()
 
 	state := t.TempDir()
 	p, err := New(Options{
@@ -821,8 +822,68 @@ func TestProxyPatternRules(t *testing.T) {
 	}
 }
 
-func TestProxyPlainHTTP(t *testing.T) {
+func TestProxyPlainHTTPRefusesSecrets(t *testing.T) {
 	h := newHarness(t)
+	c := h.client(h.caPool)
+	const ph, val = "OC_SECRET_PLAIN_KEY", "plain_PPPPPPPPPPPPPPPPPPPP"
+	refused := "openclose: refused: " + ph + " may not be sent to plain.example (plain http)\n"
+	for i, rq := range []struct {
+		what, query, body string
+		hdr               map[string]string
+	}{
+		{"query", "?k=" + ph, "", nil},
+		{"header", "", "", map[string]string{"Authorization": "Bearer " + ph}},
+		{"body", "", "k=" + ph, nil},
+		{"raw value", "", "", map[string]string{"Authorization": "Bearer " + val}},
+		{"websocket", "", "", map[string]string{"Authorization": "Bearer " + ph, "Connection": "Upgrade", "Upgrade": "websocket"}},
+	} {
+		method := "GET"
+		if rq.body != "" {
+			method = "POST"
+		}
+		resp, body := do(t, c, method, "http://plain.example/p"+rq.query, rq.body, rq.hdr)
+		if resp.StatusCode != 403 || body != refused {
+			t.Errorf("%s: %d %q", rq.what, resp.StatusCode, body)
+		}
+		if row := h.rec.wait(t, i+1); row.Outcome != audit.Refused || row.Reason != ReasonPlainHTTP || row.Host != "plain.example" {
+			t.Errorf("%s: row = %+v", rq.what, row)
+		}
+	}
+
+	// A tunnel does not make http private.
+	conn, err := net.Dial("tcp", h.proxy.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
+	fmt.Fprintf(conn, "CONNECT plain.example:80 HTTP/1.1\r\nHost: plain.example:80\r\nProxy-Authorization: %s\r\n\r\n", h.login())
+	br := bufio.NewReader(conn)
+	if resp, err := http.ReadResponse(br, &http.Request{Method: "CONNECT"}); err != nil || resp.StatusCode != 200 {
+		t.Fatalf("CONNECT: %v %v", resp, err)
+	}
+	fmt.Fprintf(conn, "GET /p?k=%s HTTP/1.1\r\nHost: plain.example\r\n\r\n", ph)
+	if resp, err := http.ReadResponse(br, nil); err != nil || resp.StatusCode != 403 {
+		t.Errorf("tunnel: %v %v", resp, err)
+	}
+	h.noRecv()
+
+	// Plain http without a secret, and loopback, still work.
+	if resp, _ := do(t, c, "GET", "http://plain.example/none", "", nil); resp.StatusCode != 200 {
+		t.Errorf("no secret: status %d", resp.StatusCode)
+	}
+	h.recv()
+	if resp, _ := do(t, c, "GET", "http://plain.localhost/p?k="+ph, "", nil); resp.StatusCode != 200 {
+		t.Errorf("loopback: status %d", resp.StatusCode)
+	}
+	if got := h.recv(); got.URI != "/p?k="+val {
+		t.Errorf("loopback: upstream URI = %q", got.URI)
+	}
+}
+
+func TestProxyPlainHTTPOptIn(t *testing.T) {
+	h := newHarness(t)
+	h.proxy.opts.PlainHTTPHosts = []string{"plain.example"}
 	resp, _ := do(t, h.client(h.caPool), "GET", "http://plain.example/p?k=OC_SECRET_PLAIN_KEY", "", nil)
 	if resp.StatusCode != 200 {
 		t.Fatal(resp.StatusCode)

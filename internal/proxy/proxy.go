@@ -416,23 +416,28 @@ type outBody struct {
 // Host header names another host. A shared front end (a CDN, or every
 // project under supabase.co) routes on that header, so such a request may
 // not end up at dst; it gets a name no binding matches, and any secret or
-// placeholder in it is refused.
-func (p *Proxy) screenHost(r *http.Request, dst *destination) string {
+// placeholder in it is refused. The same goes for a host reached over plain
+// http, where anyone on the network path could read the secret, unless it is
+// loopback or in Options.PlainHTTPHosts.
+func (p *Proxy) screenHost(r *http.Request, dst *destination, scheme string) string {
 	name := r.Host
 	if h, _, err := net.SplitHostPort(name); err == nil {
 		name = h
 	}
 	name = normalizeHost(name)
-	if name == "" || name == dst.host {
-		return dst.host
+	if name != "" && name != dst.host {
+		return dst.host + " (Host: " + p.rules.redact(name) + ")"
 	}
-	return dst.host + " (Host: " + p.rules.redact(name) + ")"
+	if scheme != "https" && !isLoopbackHost(dst.host) && !hostMatches(p.opts.PlainHTTPHosts, dst.host) {
+		return dst.host + plainHTTPSuffix
+	}
+	return dst.host
 }
 
 // handleRequest screens one request toward dst, forwards it, streams the
 // response back and appends exactly one audit row.
 func (p *Proxy) handleRequest(w http.ResponseWriter, r *http.Request, dst *destination, scheme string) {
-	host := p.screenHost(r, dst)
+	host := p.screenHost(r, dst, scheme)
 	row := &audit.Row{Host: dst.display(scheme), Method: r.Method, Path: p.rules.redact(r.URL.Path)}
 
 	if isWebSocket(r) {
@@ -662,7 +667,7 @@ func (p *Proxy) refuse(w http.ResponseWriter, r *http.Request, row *audit.Row, v
 // handleWebSocket screens the handshake like any request, relays it, and
 // then tunnels frames untouched in both directions.
 func (p *Proxy) handleWebSocket(w http.ResponseWriter, r *http.Request, dst *destination, scheme string, row *audit.Row) {
-	v, _ := p.rules.screenRequest(r, p.screenHost(r, dst), nil)
+	v, _ := p.rules.screenRequest(r, p.screenHost(r, dst, scheme), nil)
 	if v.refused() {
 		p.refuse(w, r, row, v)
 		return

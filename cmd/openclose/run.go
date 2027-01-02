@@ -92,7 +92,7 @@ func cmdRun(args []string) int {
 	}
 
 	// Proxy.
-	fw, err := startFirewall(tbl, cli.Hosts, cli.CredentialPatterns, "127.0.0.1:0")
+	fw, err := startFirewall(tbl, pol, cli.Hosts, cli.CredentialPatterns, "127.0.0.1:0")
 	if err != nil {
 		return fail(err)
 	}
