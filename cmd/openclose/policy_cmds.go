@@ -52,6 +52,19 @@ func cmdAllow(args []string) int {
 	return 0
 }
 
+// cmdAllowHTTP: openclose allow-http host
+func cmdAllowHTTP(args []string) int {
+	if len(args) != 1 {
+		fmt.Fprintln(os.Stderr, "usage: openclose allow-http host")
+		return 2
+	}
+	if err := policy.AppendAllowHTTP(paths.PolicyFile(), args[0]); err != nil {
+		return fail(err)
+	}
+	fmt.Printf("openclose: secrets bound to %s may be sent to it over unencrypted http\n", args[0])
+	return 0
+}
+
 // cmdAllowRead: openclose allow-read path
 func cmdAllowRead(args []string) int {
 	if len(args) != 1 {
@@ -89,5 +102,6 @@ func splitArgs(args []string) (pos, flags []string) {
 func init() {
 	commands["bind"] = cmdBind
 	commands["allow"] = cmdAllow
+	commands["allow-http"] = cmdAllowHTTP
 	commands["allow-read"] = cmdAllowRead
 }

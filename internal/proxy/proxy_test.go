@@ -149,6 +149,7 @@ func newHarness(t *testing.T) *harness {
 		hostMap[host] = tlsUp.Listener.Addr().String()
 	}
 	hostMap["plain.example"] = plainUp.Listener.Addr().String()
+	hostMap["plain.localhost"] = plainUp.Listener.Addr().String()
 
 	state := t.TempDir()
 	p, err := New(Options{
@@ -177,7 +178,10 @@ func newHarness(t *testing.T) *harness {
 		_ = p.Close(ctx)
 	})
 	h.proxy = p
-	h.proxyURL = &url.URL{Scheme: "http", Host: addr}
+	h.proxyURL, err = url.Parse("http://" + p.Credential().Userinfo() + "@" + addr)
+	if err != nil {
+		t.Fatal(err)
+	}
 	h.caPool = x509.NewCertPool()
 	h.caPool.AddCert(p.CA().Leaf)
 	return h
@@ -198,6 +202,11 @@ func (h *harness) client(pool *x509.CertPool) *http.Client {
 		},
 		Timeout: 5 * time.Second,
 	}
+}
+
+// login is the Proxy-Authorization value the proxy accepts.
+func (h *harness) login() string {
+	return "Basic " + base64.StdEncoding.EncodeToString([]byte(h.proxy.Credential().Userinfo()))
 }
 
 func (h *harness) recv() captured {
@@ -288,6 +297,54 @@ func TestProxyPlaceholderToForeignHost403(t *testing.T) {
 	resp2, _ := do(t, h.client(h.caPool), "GET", "https://api.stripe.example/ok", "", nil)
 	if resp2.StatusCode != 200 {
 		t.Errorf("follow-up status %d", resp2.StatusCode)
+	}
+}
+
+// A shared front end routes on the Host header, not on the CONNECT target.
+func TestProxyHostHeaderMismatch403(t *testing.T) {
+	h := newHarness(t)
+	c := h.client(h.caPool)
+	send := func(host string, hdr map[string]string) int {
+		t.Helper()
+		req, err := http.NewRequest("GET", "https://api.stripe.example/v1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = host
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return resp.StatusCode
+	}
+	const auth = "Bearer OC_SECRET_STRIPE_SECRET_KEY"
+	if got := send("evil.example", map[string]string{"Authorization": auth}); got != 403 {
+		t.Errorf("other Host: status %d", got)
+	}
+	if got := send("evil.example", map[string]string{"Authorization": auth, "Connection": "Upgrade", "Upgrade": "websocket"}); got != 403 {
+		t.Errorf("other Host, websocket: status %d", got)
+	}
+	h.noRecv()
+	for i := 1; i <= 2; i++ {
+		if row := h.rec.wait(t, i); row.Outcome != audit.Refused || row.Reason != ReasonPlaceholderToUnboundHost {
+			t.Errorf("row %d = %+v", i, row)
+		}
+	}
+
+	// The same host spelled differently, and a request without a secret, pass.
+	if got := send("API.stripe.example:443", map[string]string{"Authorization": auth}); got != 200 {
+		t.Errorf("same Host: status %d", got)
+	}
+	if got := h.recv().Header.Get("Authorization"); got != "Bearer "+stripeVal {
+		t.Errorf("same Host: upstream Authorization = %q", got)
+	}
+	if got := send("evil.example", nil); got != 200 {
+		t.Errorf("other Host, no secret: status %d", got)
 	}
 }
 
@@ -621,7 +678,7 @@ func TestProxyWebSocket(t *testing.T) {
 	}
 	defer raw.Close()
 	_ = raw.SetDeadline(time.Now().Add(4 * time.Second))
-	fmt.Fprintf(raw, "CONNECT ws.stripe.example:443 HTTP/1.1\r\nHost: ws.stripe.example:443\r\n\r\n")
+	fmt.Fprintf(raw, "CONNECT ws.stripe.example:443 HTTP/1.1\r\nHost: ws.stripe.example:443\r\nProxy-Authorization: %s\r\n\r\n", h.login())
 	br := bufio.NewReader(raw)
 	cr, err := http.ReadResponse(br, &http.Request{Method: "CONNECT"})
 	if err != nil || cr.StatusCode != 200 {
@@ -765,8 +822,68 @@ func TestProxyPatternRules(t *testing.T) {
 	}
 }
 
-func TestProxyPlainHTTP(t *testing.T) {
+func TestProxyPlainHTTPRefusesSecrets(t *testing.T) {
 	h := newHarness(t)
+	c := h.client(h.caPool)
+	const ph, val = "OC_SECRET_PLAIN_KEY", "plain_PPPPPPPPPPPPPPPPPPPP"
+	refused := "openclose: refused: " + ph + " may not be sent to plain.example (plain http)\n"
+	for i, rq := range []struct {
+		what, query, body string
+		hdr               map[string]string
+	}{
+		{"query", "?k=" + ph, "", nil},
+		{"header", "", "", map[string]string{"Authorization": "Bearer " + ph}},
+		{"body", "", "k=" + ph, nil},
+		{"raw value", "", "", map[string]string{"Authorization": "Bearer " + val}},
+		{"websocket", "", "", map[string]string{"Authorization": "Bearer " + ph, "Connection": "Upgrade", "Upgrade": "websocket"}},
+	} {
+		method := "GET"
+		if rq.body != "" {
+			method = "POST"
+		}
+		resp, body := do(t, c, method, "http://plain.example/p"+rq.query, rq.body, rq.hdr)
+		if resp.StatusCode != 403 || body != refused {
+			t.Errorf("%s: %d %q", rq.what, resp.StatusCode, body)
+		}
+		if row := h.rec.wait(t, i+1); row.Outcome != audit.Refused || row.Reason != ReasonPlainHTTP || row.Host != "plain.example" {
+			t.Errorf("%s: row = %+v", rq.what, row)
+		}
+	}
+
+	// A tunnel does not make http private.
+	conn, err := net.Dial("tcp", h.proxy.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
+	fmt.Fprintf(conn, "CONNECT plain.example:80 HTTP/1.1\r\nHost: plain.example:80\r\nProxy-Authorization: %s\r\n\r\n", h.login())
+	br := bufio.NewReader(conn)
+	if resp, err := http.ReadResponse(br, &http.Request{Method: "CONNECT"}); err != nil || resp.StatusCode != 200 {
+		t.Fatalf("CONNECT: %v %v", resp, err)
+	}
+	fmt.Fprintf(conn, "GET /p?k=%s HTTP/1.1\r\nHost: plain.example\r\n\r\n", ph)
+	if resp, err := http.ReadResponse(br, nil); err != nil || resp.StatusCode != 403 {
+		t.Errorf("tunnel: %v %v", resp, err)
+	}
+	h.noRecv()
+
+	// Plain http without a secret, and loopback, still work.
+	if resp, _ := do(t, c, "GET", "http://plain.example/none", "", nil); resp.StatusCode != 200 {
+		t.Errorf("no secret: status %d", resp.StatusCode)
+	}
+	h.recv()
+	if resp, _ := do(t, c, "GET", "http://plain.localhost/p?k="+ph, "", nil); resp.StatusCode != 200 {
+		t.Errorf("loopback: status %d", resp.StatusCode)
+	}
+	if got := h.recv(); got.URI != "/p?k="+val {
+		t.Errorf("loopback: upstream URI = %q", got.URI)
+	}
+}
+
+func TestProxyPlainHTTPOptIn(t *testing.T) {
+	h := newHarness(t)
+	h.proxy.opts.PlainHTTPHosts = []string{"plain.example"}
 	resp, _ := do(t, h.client(h.caPool), "GET", "http://plain.example/p?k=OC_SECRET_PLAIN_KEY", "", nil)
 	if resp.StatusCode != 200 {
 		t.Fatal(resp.StatusCode)

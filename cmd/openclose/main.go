@@ -5,6 +5,7 @@
 //	openclose env                      print the placeholder environment
 //	openclose bind NAME host [--body]  bind a secret to an exact host
 //	openclose allow host               allow an egress host
+//	openclose allow-http host          let bound secrets go to host over plain http
 //	openclose allow-read path          let the agent read a denied path
 //	openclose log [--refused]          read the audit log
 //	openclose doctor [--ack-drift]     environment checks
@@ -27,6 +28,7 @@ usage: openclose <command> [args]
   env                      print the placeholder environment for this repo
   bind NAME host [--body]  reveal secret NAME only to host
   allow host               permit egress to host
+  allow-http host          let bound secrets go to host over plain http
   allow-read path          let the agent read path
   log [--refused]          show the audit log
   doctor [--ack-drift]     check the environment

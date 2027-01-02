@@ -30,6 +30,9 @@ type keyInput struct {
 	Settings     string   `json:"settings"`
 	DenyRead     []string `json:"denyRead"`
 	DenyWrite    []string `json:"denyWrite"`
+	// ProxyLogin separates passes earned since the canary demands a login
+	// from older ones, which did not show that the CLI can send it.
+	ProxyLogin bool `json:"proxyLogin"`
 }
 
 // Key returns the probe cache key: hex SHA-256 over the CLI name and
@@ -46,6 +49,7 @@ func Key(cli *adapter.CLI, cliVersion, bwrapVersion string, sessionSettings []by
 		Settings:     hexSum(sessionSettings),
 		DenyRead:     sortedCopy(denyRead),
 		DenyWrite:    sortedCopy(denyWrite),
+		ProxyLogin:   true,
 	}
 	if p, err := exec.LookPath(cli.Binary); err == nil {
 		in.BinaryPath = p

@@ -17,6 +17,9 @@ import (
 type SessionConfig struct {
 	// ProxyAddr is host:port of the openclose proxy on the host, e.g. 127.0.0.1:41234.
 	ProxyAddr string
+	// ProxyAuth is the "user:password" that proxy requires. It may only go
+	// into the environment (ProxyURL), never into arguments or settings.
+	ProxyAuth string
 	// CACertFile / CABundleFile are the PEM files the CA env set points at.
 	CACertFile   string
 	CABundleFile string
@@ -101,6 +104,10 @@ type CLI struct {
 	// so a session started from inside the CLI itself is not treated as
 	// nested. A trailing "*" matches a prefix (e.g. "CLAUDE_CODE_*").
 	UnsetEnv []string
+	// ConfigEnv are variables (patterns as in UnsetEnv) that change where
+	// the CLI loads settings or code from. The user's shell may set them,
+	// the repo's .env files may not (RepoEnvDenied).
+	ConfigEnv []string
 	// ExtraDenyRead / ExtraDenyWrite are CLI-specific additions to the
 	// default deny sets.
 	ExtraDenyRead  []string
@@ -171,7 +178,20 @@ func (c *CLI) IsInformational(path string) bool {
 
 // ShouldUnset reports whether env var name matches UnsetEnv.
 func (c *CLI) ShouldUnset(name string) bool {
-	for _, pat := range c.UnsetEnv {
+	return matchEnv(c.UnsetEnv, name)
+}
+
+// RepoEnvDenied reports whether env var name may not be taken from the
+// repo's .env files. The CLI process runs outside its own sandbox, while a
+// sandboxed agent can create .env.* files in the repo: accepting
+// LD_PRELOAD or a settings directory from there would run the agent's code
+// unsandboxed in the next session.
+func (c *CLI) RepoEnvDenied(name string) bool {
+	return DefaultRepoEnvDenied(name) || matchEnv(c.UnsetEnv, name) || matchEnv(c.ConfigEnv, name)
+}
+
+func matchEnv(patterns []string, name string) bool {
+	for _, pat := range patterns {
 		if strings.HasSuffix(pat, "*") {
 			if strings.HasPrefix(name, strings.TrimSuffix(pat, "*")) {
 				return true

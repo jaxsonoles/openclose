@@ -5,7 +5,12 @@
 // is detectable by the author (external anchoring is a TODO).
 package audit
 
-import "time"
+import (
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+)
 
 // Outcome is what the proxy did with a request.
 type Outcome string
@@ -24,6 +29,17 @@ const (
 	// TLSFailed: a client inside the sandbox rejected the openclose CA.
 	TLSFailed Outcome = "tls-failed"
 )
+
+// Printable returns s with every non-printable character escaped. Paths
+// come from the agent: printed raw, a newline or escape sequence in one
+// could forge or hide lines when the log is shown in a terminal.
+func Printable(s string) string {
+	if strings.IndexFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) < 0 {
+		return s
+	}
+	q := strconv.Quote(s)
+	return q[1 : len(q)-1]
+}
 
 // Row is one audit record.
 type Row struct {

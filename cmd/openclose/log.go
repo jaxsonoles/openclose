@@ -86,7 +86,7 @@ func formatRow(r audit.Row) string {
 	if r.Client != "" {
 		fmt.Fprintf(&b, " client=%s", r.Client)
 	}
-	return b.String()
+	return audit.Printable(b.String())
 }
 
 func init() { commands["log"] = cmdLog }

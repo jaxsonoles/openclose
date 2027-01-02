@@ -9,6 +9,7 @@ import (
 
 	"github.com/jaxsonoles/openclose/internal/audit"
 	"github.com/jaxsonoles/openclose/internal/paths"
+	"github.com/jaxsonoles/openclose/internal/policy"
 	"github.com/jaxsonoles/openclose/internal/proxy"
 	"github.com/jaxsonoles/openclose/internal/secrets"
 )
@@ -64,7 +65,7 @@ type firewall struct {
 
 // startFirewall ensures the state dirs and CA exist, opens the audit log,
 // and starts the proxy. cliHosts are the agent CLI's own API hosts.
-func startFirewall(tbl *secrets.Table, cliHosts, credentialPrefixes []string, listen string) (*firewall, error) {
+func startFirewall(tbl *secrets.Table, pol policy.Policy, cliHosts, credentialPrefixes []string, listen string) (*firewall, error) {
 	if err := paths.EnsureDirs(); err != nil {
 		return nil, fmt.Errorf("state dirs: %w", err)
 	}
@@ -74,13 +75,14 @@ func startFirewall(tbl *secrets.Table, cliHosts, credentialPrefixes []string, li
 	}
 	session := audit.NewSessionID()
 	opts := proxy.Options{
-		ListenAddr: listen,
-		Secrets:    proxySecrets(tbl),
-		Patterns:   proxyPatterns(cliHosts, credentialPrefixes),
-		CLIHosts:   cliHosts,
-		Session:    session,
-		Recorder:   store,
-		Logger:     log.New(os.Stderr, "openclose: ", 0),
+		ListenAddr:     listen,
+		Secrets:        proxySecrets(tbl),
+		Patterns:       proxyPatterns(cliHosts, credentialPrefixes),
+		CLIHosts:       cliHosts,
+		PlainHTTPHosts: pol.AllowHTTP,
+		Session:        session,
+		Recorder:       store,
+		Logger:         log.New(os.Stderr, "openclose: ", 0),
 	}
 	if testProxyOptions != nil {
 		testProxyOptions(&opts)

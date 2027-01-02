@@ -141,6 +141,9 @@ func TestMalformed(t *testing.T) {
 		{"bind 1BAD host\n", 1},
 		{"allow https://a.example\n", 1},
 		{"allow a.example b.example\n", 1},
+		{"allow-http http://a.example\n", 1},
+		{"allow-http *.com\n", 1},
+		{"allow-http a.example b.example\n", 1},
 		{"allow-read relative/path\n", 1},
 		{"allow-read /a/../b\n", 1},
 		{"frobnicate x\n", 1},
@@ -166,6 +169,25 @@ func TestMalformed(t *testing.T) {
 	}
 	if err := AppendAllow(path, "a.example"); !errors.Is(err, ErrMalformed) {
 		t.Errorf("append to malformed file: %v", err)
+	}
+}
+
+func TestAllowHTTP(t *testing.T) {
+	path := tmpPolicy(t)
+	for range 2 { // the second append is a no-op
+		if err := AppendAllowHTTP(path, "legacy.example.com"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != "allow-http legacy.example.com\n" {
+		t.Errorf("file = %q, %v", raw, err)
+	}
+	if p, err := Load(path); err != nil || !reflect.DeepEqual(p, Policy{AllowHTTP: []string{"legacy.example.com"}}) {
+		t.Errorf("Load = %+v, %v", p, err)
+	}
+	t.Setenv("OC_SANDBOX", "1")
+	if err := AppendAllowHTTP(path, "other.example.com"); !errors.Is(err, ErrInSandbox) {
+		t.Errorf("inside a session: %v", err)
 	}
 }
 

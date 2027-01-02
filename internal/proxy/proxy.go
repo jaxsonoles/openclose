@@ -26,6 +26,7 @@ import (
 type Proxy struct {
 	opts    Options
 	logger  *log.Logger
+	cred    Credential
 	rules   *ruleset
 	ca      tls.Certificate
 	leaves  *leafCache
@@ -70,6 +71,10 @@ func New(opts Options) (*Proxy, error) {
 	if err != nil {
 		return nil, err
 	}
+	cred, err := NewCredential()
+	if err != nil {
+		return nil, err
+	}
 	var secrets []Secret
 	if opts.Secrets != nil {
 		secrets = opts.Secrets.Secrets()
@@ -77,6 +82,7 @@ func New(opts Options) (*Proxy, error) {
 	p := &Proxy{
 		opts:     opts,
 		logger:   opts.Logger,
+		cred:     cred,
 		rules:    newRuleset(secrets, opts.Patterns, opts.CLIHosts),
 		ca:       ca,
 		leaves:   newLeafCache(&ca),
@@ -121,6 +127,9 @@ func New(opts Options) (*Proxy, error) {
 }
 
 const schemeKey ctxKey = 100
+
+// Credential is the login clients of this proxy must present.
+func (p *Proxy) Credential() Credential { return p.cred }
 
 // CA returns the openclose CA certificate (for tests and doctor).
 func (p *Proxy) CA() tls.Certificate { return p.ca }
@@ -230,8 +239,13 @@ func (p *Proxy) record(row *audit.Row) {
 }
 
 // serveProxy handles the client-facing side: CONNECT tunnels and plain
-// absolute-URI proxy requests.
+// absolute-URI proxy requests. Requests without the credential are answered
+// with 407 and not audited: git sends one before every login, and any local
+// user could otherwise fill the log.
 func (p *Proxy) serveProxy(w http.ResponseWriter, r *http.Request) {
+	if !p.cred.Authorize(w, r) {
+		return
+	}
 	if r.Method == http.MethodConnect {
 		p.handleConnect(w, r)
 		return
@@ -398,10 +412,32 @@ type outBody struct {
 	scan          *scanningReader
 }
 
+// screenHost is the host the secret rules are applied to: dst, unless the
+// Host header names another host. A shared front end (a CDN, or every
+// project under supabase.co) routes on that header, so such a request may
+// not end up at dst; it gets a name no binding matches, and any secret or
+// placeholder in it is refused. The same goes for a host reached over plain
+// http, where anyone on the network path could read the secret, unless it is
+// loopback or in Options.PlainHTTPHosts.
+func (p *Proxy) screenHost(r *http.Request, dst *destination, scheme string) string {
+	name := r.Host
+	if h, _, err := net.SplitHostPort(name); err == nil {
+		name = h
+	}
+	name = normalizeHost(name)
+	if name != "" && name != dst.host {
+		return dst.host + " (Host: " + p.rules.redact(name) + ")"
+	}
+	if scheme != "https" && !isLoopbackHost(dst.host) && !hostMatches(p.opts.PlainHTTPHosts, dst.host) {
+		return dst.host + plainHTTPSuffix
+	}
+	return dst.host
+}
+
 // handleRequest screens one request toward dst, forwards it, streams the
 // response back and appends exactly one audit row.
 func (p *Proxy) handleRequest(w http.ResponseWriter, r *http.Request, dst *destination, scheme string) {
-	host := dst.host
+	host := p.screenHost(r, dst, scheme)
 	row := &audit.Row{Host: dst.display(scheme), Method: r.Method, Path: p.rules.redact(r.URL.Path)}
 
 	if isWebSocket(r) {
@@ -624,14 +660,14 @@ func (p *Proxy) refuse(w http.ResponseWriter, r *http.Request, row *audit.Row, v
 	}
 	row.Outcome, row.Reason, row.Status = audit.Refused, v.Reason, http.StatusForbidden
 	row.Placeholders = v.Placeholders
-	p.logger.Printf("refused %s %s %s: %s", row.Method, row.Host, row.Path, v.Reason)
+	p.logger.Printf("refused %s %s %s: %s", row.Method, row.Host, audit.Printable(row.Path), v.Reason)
 	p.record(row)
 }
 
 // handleWebSocket screens the handshake like any request, relays it, and
 // then tunnels frames untouched in both directions.
 func (p *Proxy) handleWebSocket(w http.ResponseWriter, r *http.Request, dst *destination, scheme string, row *audit.Row) {
-	v, _ := p.rules.screenRequest(r, dst.host, nil)
+	v, _ := p.rules.screenRequest(r, p.screenHost(r, dst, scheme), nil)
 	if v.refused() {
 		p.refuse(w, r, row, v)
 		return

@@ -10,13 +10,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jaxsonoles/openclose/internal/adapter"
 	"github.com/jaxsonoles/openclose/internal/paths"
 )
 
 // cmdProxy: openclose proxy [--listen addr] [--cli-hosts a,b]
 //
 // Milestone-1 mode: runs the firewall alone. Point HTTPS_PROXY at the
-// printed address and trust the CA at paths.CACertFile(); real values are
+// printed URL (it holds this run's login) and trust the CA at paths.CACertFile(); real values are
 // substituted only toward their bound hosts and every request is logged.
 func cmdProxy(args []string) int {
 	fs := flag.NewFlagSet("proxy", flag.ContinueOnError)
@@ -33,7 +34,7 @@ func cmdProxy(args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	tbl, _, err := loadTable(root)
+	tbl, pol, err := loadTable(root)
 	if err != nil {
 		return fail(err)
 	}
@@ -43,7 +44,7 @@ func cmdProxy(args []string) int {
 			hosts = append(hosts, h)
 		}
 	}
-	fw, err := startFirewall(tbl, hosts, nil, *listen)
+	fw, err := startFirewall(tbl, pol, hosts, nil, *listen)
 	if err != nil {
 		return fail(err)
 	}
@@ -51,7 +52,8 @@ func cmdProxy(args []string) int {
 
 	printSummary(os.Stderr, tbl)
 	fmt.Printf("openclose: proxy listening on %s (session %s)\n", fw.Addr, fw.Session)
-	fmt.Printf("  export HTTPS_PROXY=http://%s HTTP_PROXY=http://%s\n", fw.Addr, fw.Addr)
+	url := adapter.ProxyURL(adapter.SessionConfig{ProxyAddr: fw.Addr, ProxyAuth: fw.Proxy.Credential().Userinfo()})
+	fmt.Printf("  export HTTPS_PROXY=%s HTTP_PROXY=%s\n", url, url)
 	fmt.Printf("  export SSL_CERT_FILE=%s NODE_EXTRA_CA_CERTS=%s GIT_SSL_CAINFO=%s\n",
 		paths.CABundleFile(), paths.CACertFile(), paths.CABundleFile())
 	fmt.Println("  eval \"$(openclose env)\"   # placeholders into your shell")

@@ -4,8 +4,10 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 
+	"github.com/jaxsonoles/openclose/internal/adapter"
 	"github.com/jaxsonoles/openclose/internal/secrets"
 )
 
@@ -34,15 +36,39 @@ func cmdEnv(args []string) int {
 		printSummary(os.Stdout, tbl)
 		return 0
 	}
-	for _, v := range tbl.ClearVars() {
-		fmt.Printf("%s=%s\n", v.Name, shellQuote(v.Value))
+	lines, skipped := envLines(tbl)
+	for _, l := range lines {
+		fmt.Println(l)
 	}
-	for _, s := range tbl.Secrets() {
-		fmt.Printf("%s=%s\n", s.Name, s.Placeholder)
+	for _, n := range skipped {
+		fmt.Fprintf(os.Stderr, "openclose: warning: %q from .env left out: not a plain variable name, or it controls the shell\n", n)
 	}
 	fmt.Printf("%s=1\n", secrets.SandboxEnv)
 	printSummary(os.Stderr, tbl)
 	return 0
+}
+
+var plainNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// envLines renders the NAME=value lines for `eval "$(openclose env)"` and
+// the names left out. eval runs in the user's own shell, so a name must not
+// be able to act as a command (godotenv accepts spaces: `sh x.sh=1`) or
+// take over the shell (adapter.DefaultRepoEnvDenied).
+func envLines(tbl *secrets.Table) (lines, skipped []string) {
+	add := func(name, value string, denied bool) {
+		if denied || !plainNameRe.MatchString(name) {
+			skipped = append(skipped, name)
+			return
+		}
+		lines = append(lines, name+"="+value)
+	}
+	for _, v := range tbl.ClearVars() {
+		add(v.Name, shellQuote(v.Value), adapter.DefaultRepoEnvDenied(v.Name))
+	}
+	for _, s := range tbl.Secrets() {
+		add(s.Name, s.Placeholder, false) // only ever the placeholder
+	}
+	return lines, skipped
 }
 
 func printSummary(w *os.File, tbl *secrets.Table) {

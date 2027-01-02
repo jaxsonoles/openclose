@@ -92,7 +92,7 @@ func cmdRun(args []string) int {
 	}
 
 	// Proxy.
-	fw, err := startFirewall(tbl, cli.Hosts, cli.CredentialPatterns, "127.0.0.1:0")
+	fw, err := startFirewall(tbl, pol, cli.Hosts, cli.CredentialPatterns, "127.0.0.1:0")
 	if err != nil {
 		return fail(err)
 	}
@@ -101,6 +101,7 @@ func cmdRun(args []string) int {
 	// Session settings. The file is generated once to learn its path, then
 	// re-rendered with that path on the deny-write set.
 	cfg := buildSession(cli, root, fw.Addr, tbl, pol)
+	cfg.ProxyAuth = fw.Proxy.Credential().Userinfo()
 	settingsPath, cleanup, err := settings.Generate(cli, cfg)
 	if err != nil {
 		return fail(err)
@@ -143,12 +144,13 @@ func cmdRun(args []string) int {
 			return fail(fmt.Errorf("bwrap: %w (the CLI sandbox needs bubblewrap)", err))
 		}
 		// The cache key is computed over settings rendered with a fixed
-		// proxy address: the real port is random per session and must not
-		// invalidate a pass earned under the same configuration.
+		// proxy address: the real port and login are random per session and
+		// must not invalidate a pass earned under the same configuration.
 		// Likewise the session settings file path (a fresh temp dir each
 		// run) is left out of the keyed deny-write set.
 		keyCfg := cfg
 		keyCfg.ProxyAddr = "127.0.0.1:0"
+		keyCfg.ProxyAuth = ""
 		keyCfg.DenyWrite = baseDenyWrite
 		keyBytes, err := cli.RenderSettings(keyCfg)
 		if err != nil {

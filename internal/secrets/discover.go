@@ -59,6 +59,24 @@ func IsExampleEnv(name string) bool {
 	return strings.Contains(n, "example")
 }
 
+// looksLikeTemplate is a wider IsExampleEnv that also knows names such as
+// `.env.sample.local`. Such a file is still read and protected, since it may
+// hold real values, but it does not decide where a secret goes.
+func looksLikeTemplate(name string) bool {
+	n := strings.ToLower(name)
+	for _, word := range []string{"example", "sample", "template"} {
+		if strings.Contains(n, word) {
+			return true
+		}
+	}
+	for _, part := range strings.FieldsFunc(n, func(r rune) bool { return strings.ContainsRune(".-_", r) }) {
+		if part == "dist" || part == "tmpl" {
+			return true
+		}
+	}
+	return false
+}
+
 // EnvFiles returns the absolute paths of the secret-bearing dotenv files in
 // root, non-recursively: `.env` and every `.env.*` that is not an example
 // file (see IsExampleEnv). Directories are skipped.
@@ -168,7 +186,6 @@ func Load(root string) (*Table, error) {
 		return nil, err
 	}
 	var vars []Var
-	index := map[string]int{}
 	for _, f := range files {
 		m, err := godotenv.Read(f)
 		if err != nil {
@@ -181,13 +198,7 @@ func Load(root string) (*Table, error) {
 		sort.Strings(names)
 		src := filepath.Base(f)
 		for _, k := range names {
-			v := Var{Name: k, Value: m[k], Source: src}
-			if i, ok := index[k]; ok {
-				vars[i] = v
-				continue
-			}
-			index[k] = len(vars)
-			vars = append(vars, v)
+			vars = append(vars, Var{Name: k, Value: m[k], Source: src})
 		}
 	}
 	return New(vars, files, Builtins()), nil

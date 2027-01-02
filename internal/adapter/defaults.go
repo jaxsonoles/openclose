@@ -72,10 +72,19 @@ func CAEnviron(cli *CLI, cfg SessionConfig) []string {
 // anyway.
 const NoProxy = ""
 
-// ProxyEnviron returns the proxy env pairs pointing at cfg.ProxyAddr, in
+// ProxyURL is cfg's proxy as a URL. The login goes in its userinfo, the one
+// form that curl, git, Node, Python, Go and both agent CLIs all read.
+func ProxyURL(cfg SessionConfig) string {
+	if cfg.ProxyAuth == "" {
+		return "http://" + cfg.ProxyAddr
+	}
+	return "http://" + cfg.ProxyAuth + "@" + cfg.ProxyAddr
+}
+
+// ProxyEnviron returns the proxy env pairs pointing at ProxyURL(cfg), in
 // both upper- and lower-case spellings because tools disagree.
 func ProxyEnviron(cfg SessionConfig) []string {
-	url := "http://" + cfg.ProxyAddr
+	url := ProxyURL(cfg)
 	return []string{
 		"HTTPS_PROXY=" + url,
 		"HTTP_PROXY=" + url,
@@ -85,6 +94,20 @@ func ProxyEnviron(cfg SessionConfig) []string {
 		"no_proxy=" + NoProxy,
 	}
 }
+
+// repoEnvDeny are variables that make a shell, a process or git load code
+// or configuration from wherever the variable points.
+var repoEnvDeny = []string{
+	"LD_*", "DYLD_*",
+	"PATH", "HOME", "XDG_CONFIG_HOME",
+	"BASH_ENV", "PROMPT_COMMAND", "PS1", "PS2", "PS4",
+	"NODE_OPTIONS", "BUN_OPTIONS",
+	"GIT_*",
+}
+
+// DefaultRepoEnvDenied reports whether env var name is never taken from a
+// repo's .env files, whatever the CLI (see CLI.RepoEnvDenied).
+func DefaultRepoEnvDenied(name string) bool { return matchEnv(repoEnvDeny, name) }
 
 // homeDenyRead are the credential files and directories under $HOME the
 // agent must never read, relative to home.

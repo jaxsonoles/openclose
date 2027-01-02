@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -16,9 +17,11 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/jaxsonoles/openclose/internal/adapter"
+	"github.com/jaxsonoles/openclose/internal/proxy"
 	"github.com/jaxsonoles/openclose/internal/secrets"
 )
 
@@ -132,7 +135,7 @@ func Run(ctx context.Context, cli *adapter.CLI, cfg adapter.SessionConfig, opts 
 	}
 
 	// Canary proxy.
-	canary, err := newCanary(opts.CanaryAddr, cfg.ProxyAddr)
+	canary, err := newCanary(opts.CanaryAddr, cfg.ProxyAddr, cfg.ProxyAuth)
 	if err != nil {
 		return res, fmt.Errorf("probe: canary listener: %w", err)
 	}
@@ -171,6 +174,7 @@ func Run(ctx context.Context, cli *adapter.CLI, cfg adapter.SessionConfig, opts 
 	// canary and the canary host allowed.
 	pcfg := cfg
 	pcfg.ProxyAddr = canary.Addr()
+	pcfg.ProxyAuth = canary.cred.Userinfo()
 	pcfg.AllowedDomains = append(append([]string{}, cfg.AllowedDomains...), CanaryHost)
 	body, err := cli.RenderSettings(pcfg)
 	if err != nil {
@@ -334,23 +338,31 @@ type canary struct {
 	ln    net.Listener
 	srv   *http.Server
 	nonce string
+	cred  proxy.Credential
 	mu    sync.Mutex
 	hit   bool
 	// upstream is the real proxy to chain CONNECT through, or "".
 	upstream string
+	// upstreamAuth is the "user:password" upstream requires.
+	upstreamAuth string
 }
 
 // newCanary starts the canary proxy. upstream is the real openclose proxy
 // (host:port) to chain CONNECT tunnels through, so the CLI's own API
 // traffic during the probe stays firewalled and audited; empty (or a
 // ":0" placeholder) means no proxy is running and public targets are
-// dialed directly.
-func newCanary(addr, upstream string) (*canary, error) {
+// dialed directly. Like the real proxy, the canary answers only clients that
+// present its login, so a pass also proves that the CLI can send one.
+func newCanary(addr, upstream, upstreamAuth string) (*canary, error) {
 	if addr == "" {
 		addr = "127.0.0.1:0"
 	}
 	if strings.HasSuffix(upstream, ":0") {
 		upstream = ""
+	}
+	cred, err := proxy.NewCredential()
+	if err != nil {
+		return nil, err
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -361,7 +373,7 @@ func newCanary(addr, upstream string) (*canary, error) {
 		ln.Close()
 		return nil, err
 	}
-	c := &canary{ln: ln, nonce: hex.EncodeToString(nb[:]), upstream: upstream}
+	c := &canary{ln: ln, nonce: hex.EncodeToString(nb[:]), cred: cred, upstream: upstream, upstreamAuth: upstreamAuth}
 	c.srv = &http.Server{
 		Handler:           c,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -392,6 +404,9 @@ func (c *canary) Close() {
 // can complete the model turn the probe needs. Any other plain request
 // is refused.
 func (c *canary) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !c.cred.Authorize(w, r) {
+		return
+	}
 	host := r.URL.Host
 	if host == "" {
 		host = r.Host
@@ -433,7 +448,8 @@ func (c *canary) tunnel(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "openclose probe canary: upstream proxy unreachable", http.StatusBadGateway)
 			return
 		}
-		fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", target, target)
+		fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: Basic %s\r\n\r\n",
+			target, target, base64.StdEncoding.EncodeToString([]byte(c.upstreamAuth)))
 		upReader = bufio.NewReader(conn)
 		resp, err := http.ReadResponse(upReader, r)
 		if err != nil {
@@ -449,11 +465,11 @@ func (c *canary) tunnel(w http.ResponseWriter, r *http.Request) {
 		}
 		up = conn
 	} else {
-		if privateTarget(target) {
+		conn, err := publicDialer.Dial("tcp", target)
+		if errors.Is(err, errPrivateTarget) {
 			http.Error(w, "openclose probe canary: refused private target", http.StatusForbidden)
 			return
 		}
-		conn, err := net.DialTimeout("tcp", target, 10*time.Second)
 		if err != nil {
 			http.Error(w, "openclose probe canary: dial failed", http.StatusBadGateway)
 			return
@@ -475,28 +491,23 @@ func (c *canary) tunnel(w http.ResponseWriter, r *http.Request) {
 	client.Close()
 }
 
-// privateTarget reports whether host:port names localhost or resolves to
-// a loopback, link-local, private, or unspecified address.
-func privateTarget(hostport string) bool {
-	host, _, err := net.SplitHostPort(hostport)
-	if err != nil {
-		return true
-	}
-	host = strings.ToLower(host)
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
-		return true
-	}
-	ips, err := net.LookupIP(host)
-	if err != nil || len(ips) == 0 {
-		return true
-	}
-	for _, ip := range ips {
-		if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-			ip.IsPrivate() || ip.IsUnspecified() {
-			return true
+var errPrivateTarget = errors.New("private address")
+
+// publicDialer refuses private addresses at connect time, so the address
+// checked is the one dialled whatever the name resolves to.
+var publicDialer = net.Dialer{
+	Timeout: 10 * time.Second,
+	Control: func(_, address string, _ syscall.RawConn) error {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return err
 		}
-	}
-	return false
+		host, _, _ = strings.Cut(host, "%") // zone
+		if proxy.IsPrivateIP(net.ParseIP(host)) {
+			return errPrivateTarget
+		}
+		return nil
+	},
 }
 
 // nonLoopbackIP returns a non-loopback IPv4 address of this host, or nil.
