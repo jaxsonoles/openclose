@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"strings"
 	"time"
 )
@@ -56,13 +57,52 @@ func (e *errPrivateAddress) Error() string {
 	return fmt.Sprintf("private address: %s (%s)", e.host, e.ip)
 }
 
-// isPrivateIP reports whether ip is loopback, link-local, RFC1918,
-// unique-local, unspecified or multicast — anything the sandbox must not
-// reach through the proxy.
-func isPrivateIP(ip net.IP) bool {
-	return ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-		ip.IsInterfaceLocalMulticast() || ip.IsPrivate() || ip.IsUnspecified() ||
-		ip.IsMulticast()
+// privatePrefixes are the ranges IsPrivateIP refuses on top of what the
+// netip.Addr methods know.
+var privatePrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),        // "this network"; Linux routes some of it to itself
+	netip.MustParsePrefix("100.64.0.0/10"),    // shared address space: carrier NAT, Tailscale, Alibaba metadata
+	netip.MustParsePrefix("168.63.129.16/32"), // Azure's host agent, a public address only VMs can reach
+	netip.MustParsePrefix("192.0.0.0/24"),     // protocol assignments, Oracle Cloud metadata
+	netip.MustParsePrefix("240.0.0.0/4"),      // reserved, broadcast
+	netip.MustParsePrefix("::/96"),            // IPv4-compatible (deprecated)
+	netip.MustParsePrefix("64:ff9b:1::/48"),   // NAT64 for local use
+	netip.MustParsePrefix("2001::/32"),        // Teredo
+	netip.MustParsePrefix("fec0::/10"),        // site-local (deprecated)
+}
+
+var (
+	nat64Prefix     = netip.MustParsePrefix("64:ff9b::/96")
+	translatedIPv4  = netip.MustParsePrefix("::ffff:0:0:0/96")
+	sixToFourPrefix = netip.MustParsePrefix("2002::/16")
+)
+
+// IsPrivateIP reports whether ip is anything but a public unicast address:
+// loopback, link-local, private, shared, multicast, reserved or a cloud
+// metadata address. An IPv6 address that stands for an IPv4 one is judged by
+// that one, so public hosts stay reachable on a NAT64 network.
+func IsPrivateIP(ip net.IP) bool {
+	a, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return true
+	}
+	a = a.Unmap()
+	b := a.As16()
+	switch {
+	case nat64Prefix.Contains(a), translatedIPv4.Contains(a):
+		a = netip.AddrFrom4([4]byte(b[12:16]))
+	case sixToFourPrefix.Contains(a):
+		a = netip.AddrFrom4([4]byte(b[2:6]))
+	}
+	if !a.IsGlobalUnicast() || a.IsPrivate() {
+		return true
+	}
+	for _, p := range privatePrefixes {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
 }
 
 func isLocalhostName(host string) bool {
@@ -100,7 +140,7 @@ func (p *Proxy) resolveDestination(ctx context.Context, hostport, defaultPort st
 		return nil, &errPrivateAddress{host: d.host}
 	}
 	if ip := net.ParseIP(d.host); ip != nil {
-		if isPrivateIP(ip) {
+		if IsPrivateIP(ip) {
 			return nil, &errPrivateAddress{host: d.host, ip: ip}
 		}
 		d.ips = []net.IP{ip}
@@ -113,7 +153,7 @@ func (p *Proxy) resolveDestination(ctx context.Context, hostport, defaultPort st
 		return nil, fmt.Errorf("resolve %s: %w", d.host, err)
 	}
 	for _, a := range addrs {
-		if isPrivateIP(a.IP) {
+		if IsPrivateIP(a.IP) {
 			return nil, &errPrivateAddress{host: d.host, ip: a.IP}
 		}
 		d.ips = append(d.ips, a.IP)

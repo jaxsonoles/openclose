@@ -84,3 +84,32 @@ func TestCanaryLogsInUpstream(t *testing.T) {
 		t.Errorf("the upstream did not get its own login")
 	}
 }
+
+// Without a proxy behind it (doctor), the canary dials by itself.
+func TestCanaryRefusesPrivateTargets(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	c, err := newCanary("", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for _, target := range []string{"127.0.0.1:" + port, "localhost:" + port, "[::ffff:127.0.0.1]:" + port, "100.64.0.1:443", "169.254.169.254:80"} {
+		conn, err := net.Dial("tcp", c.Addr())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: Basic %s\r\n\r\n",
+			target, target, base64.StdEncoding.EncodeToString([]byte(c.cred.Userinfo())))
+		resp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodConnect})
+		if err != nil || resp.StatusCode != http.StatusForbidden {
+			t.Errorf("%s: %v %v, want 403", target, resp, err)
+		}
+		conn.Close()
+	}
+}

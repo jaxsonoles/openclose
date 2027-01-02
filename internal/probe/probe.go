@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/jaxsonoles/openclose/internal/adapter"
@@ -464,11 +465,11 @@ func (c *canary) tunnel(w http.ResponseWriter, r *http.Request) {
 		}
 		up = conn
 	} else {
-		if privateTarget(target) {
+		conn, err := publicDialer.Dial("tcp", target)
+		if errors.Is(err, errPrivateTarget) {
 			http.Error(w, "openclose probe canary: refused private target", http.StatusForbidden)
 			return
 		}
-		conn, err := net.DialTimeout("tcp", target, 10*time.Second)
 		if err != nil {
 			http.Error(w, "openclose probe canary: dial failed", http.StatusBadGateway)
 			return
@@ -490,28 +491,23 @@ func (c *canary) tunnel(w http.ResponseWriter, r *http.Request) {
 	client.Close()
 }
 
-// privateTarget reports whether host:port names localhost or resolves to
-// a loopback, link-local, private, or unspecified address.
-func privateTarget(hostport string) bool {
-	host, _, err := net.SplitHostPort(hostport)
-	if err != nil {
-		return true
-	}
-	host = strings.ToLower(host)
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
-		return true
-	}
-	ips, err := net.LookupIP(host)
-	if err != nil || len(ips) == 0 {
-		return true
-	}
-	for _, ip := range ips {
-		if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-			ip.IsPrivate() || ip.IsUnspecified() {
-			return true
+var errPrivateTarget = errors.New("private address")
+
+// publicDialer refuses private addresses at connect time, so the address
+// checked is the one dialled whatever the name resolves to.
+var publicDialer = net.Dialer{
+	Timeout: 10 * time.Second,
+	Control: func(_, address string, _ syscall.RawConn) error {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return err
 		}
-	}
-	return false
+		host, _, _ = strings.Cut(host, "%") // zone
+		if proxy.IsPrivateIP(net.ParseIP(host)) {
+			return errPrivateTarget
+		}
+		return nil
+	},
 }
 
 // nonLoopbackIP returns a non-loopback IPv4 address of this host, or nil.

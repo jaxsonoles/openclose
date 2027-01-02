@@ -1,9 +1,11 @@
 package proxy
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -91,15 +93,19 @@ func TestLeafCache(t *testing.T) {
 }
 
 func TestIsPrivateIP(t *testing.T) {
-	priv := []string{"127.0.0.1", "127.5.5.5", "::1", "10.0.0.5", "172.16.0.1", "172.31.255.255", "192.168.1.1", "169.254.169.254", "fe80::1", "fc00::1", "fd12::1", "0.0.0.0", "::ffff:10.0.0.1"}
-	pub := []string{"8.8.8.8", "172.32.0.1", "93.184.216.34", "2606:4700::1111"}
+	priv := []string{"127.0.0.1", "127.5.5.5", "::1", "10.0.0.5", "172.16.0.1", "172.31.255.255", "192.168.1.1", "169.254.169.254", "fe80::1", "fc00::1", "fd12::1", "0.0.0.0", "::ffff:10.0.0.1",
+		"100.64.0.1", "100.100.100.200", "100.127.255.255", "::ffff:100.64.0.1", "0.1.2.3", "224.0.0.1", "239.255.255.250", "255.255.255.255", "240.0.0.1",
+		"192.0.0.192", "168.63.129.16", "::", "ff02::1", "ff0e::1", "fec0::1", "febf::1", "fd00:ec2::254", "fd7a:115c:a1e0::1", "::127.0.0.1",
+		"64:ff9b::10.0.0.1", "64:ff9b::169.254.169.254", "64:ff9b::100.64.0.1", "64:ff9b:1::1", "::ffff:0:127.0.0.1", "2002:7f00:1::1", "2002:a9fe:a9fe::1", "2001::1"}
+	pub := []string{"8.8.8.8", "172.32.0.1", "93.184.216.34", "2606:4700::1111",
+		"100.63.255.255", "100.128.0.1", "1.0.0.1", "192.0.1.1", "223.255.255.255", "2001:4860:4860::8888", "64:ff9b::8.8.8.8", "::ffff:8.8.8.8", "2002:808:808::1"}
 	for _, s := range priv {
-		if !isPrivateIP(net.ParseIP(s)) {
+		if !IsPrivateIP(net.ParseIP(s)) {
 			t.Errorf("%s should be private", s)
 		}
 	}
 	for _, s := range pub {
-		if isPrivateIP(net.ParseIP(s)) {
+		if IsPrivateIP(net.ParseIP(s)) {
 			t.Errorf("%s should be public", s)
 		}
 	}
@@ -124,6 +130,28 @@ func TestResolveDestination(t *testing.T) {
 	}
 	if d.display("https") == "93.184.216.34" {
 		t.Error("non-default port dropped from display")
+	}
+}
+
+// Only checked addresses are dialled, also when the transport asks for one
+// that no request pinned.
+func TestDialUpstreamChecksAddress(t *testing.T) {
+	var dialed []string
+	p := &Proxy{opts: Options{DialOverride: func(_ context.Context, _, addr string) (net.Conn, error) {
+		dialed = append(dialed, addr)
+		return nil, errors.New("test")
+	}}}
+	for _, addr := range []string{"100.64.0.1:443", "[64:ff9b::a00:1]:443", "0.1.2.3:443"} {
+		var private *errPrivateAddress
+		if _, err := p.dialUpstream(t.Context(), "tcp", addr); !errors.As(err, &private) {
+			t.Errorf("%s: %v", addr, err)
+		}
+	}
+	// A pinned destination is dialled by address; its name is not resolved again.
+	ctx := withDestination(t.Context(), &destination{host: "pinned.example", port: "443", ips: []net.IP{net.ParseIP("93.184.216.34")}})
+	_, _ = p.dialUpstream(ctx, "tcp", "pinned.example:443")
+	if len(dialed) != 1 || dialed[0] != "93.184.216.34:443" {
+		t.Errorf("dialed %v", dialed)
 	}
 }
 
