@@ -26,6 +26,7 @@ import (
 type Proxy struct {
 	opts    Options
 	logger  *log.Logger
+	cred    Credential
 	rules   *ruleset
 	ca      tls.Certificate
 	leaves  *leafCache
@@ -70,6 +71,10 @@ func New(opts Options) (*Proxy, error) {
 	if err != nil {
 		return nil, err
 	}
+	cred, err := NewCredential()
+	if err != nil {
+		return nil, err
+	}
 	var secrets []Secret
 	if opts.Secrets != nil {
 		secrets = opts.Secrets.Secrets()
@@ -77,6 +82,7 @@ func New(opts Options) (*Proxy, error) {
 	p := &Proxy{
 		opts:     opts,
 		logger:   opts.Logger,
+		cred:     cred,
 		rules:    newRuleset(secrets, opts.Patterns, opts.CLIHosts),
 		ca:       ca,
 		leaves:   newLeafCache(&ca),
@@ -121,6 +127,9 @@ func New(opts Options) (*Proxy, error) {
 }
 
 const schemeKey ctxKey = 100
+
+// Credential is the login clients of this proxy must present.
+func (p *Proxy) Credential() Credential { return p.cred }
 
 // CA returns the openclose CA certificate (for tests and doctor).
 func (p *Proxy) CA() tls.Certificate { return p.ca }
@@ -230,8 +239,13 @@ func (p *Proxy) record(row *audit.Row) {
 }
 
 // serveProxy handles the client-facing side: CONNECT tunnels and plain
-// absolute-URI proxy requests.
+// absolute-URI proxy requests. Requests without the credential are answered
+// with 407 and not audited: git sends one before every login, and any local
+// user could otherwise fill the log.
 func (p *Proxy) serveProxy(w http.ResponseWriter, r *http.Request) {
+	if !p.cred.Authorize(w, r) {
+		return
+	}
 	if r.Method == http.MethodConnect {
 		p.handleConnect(w, r)
 		return

@@ -17,6 +17,9 @@ import (
 type SessionConfig struct {
 	// ProxyAddr is host:port of the openclose proxy on the host, e.g. 127.0.0.1:41234.
 	ProxyAddr string
+	// ProxyAuth is the "user:password" that proxy requires. It may only go
+	// into the environment (ProxyURL), never into arguments or settings.
+	ProxyAuth string
 	// CACertFile / CABundleFile are the PEM files the CA env set points at.
 	CACertFile   string
 	CABundleFile string

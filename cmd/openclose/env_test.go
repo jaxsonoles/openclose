@@ -96,3 +96,35 @@ func TestFormatRowEscapesControlCharacters(t *testing.T) {
 		t.Errorf("path not shown escaped: %q", got)
 	}
 }
+
+// The proxy login reaches the CLI through its environment and nothing else:
+// arguments are visible to every user of the machine.
+func TestProxyLoginOnlyInEnvironment(t *testing.T) {
+	const login = "openclose:login-for-this-session"
+	for _, name := range []string{"claude", "fakecli"} {
+		cli, err := adapter.Lookup(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := adapter.SessionConfig{ProxyAddr: "127.0.0.1:1", ProxyAuth: login, RepoRoot: t.TempDir()}
+		env := map[string]string{}
+		for _, kv := range childEnv(cli, cfg, tableFrom(t, "APP_MODE=dev"), "") {
+			k, v, _ := strings.Cut(kv, "=")
+			env[k] = v
+		}
+		for _, k := range []string{"HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"} {
+			if env[k] != "http://"+login+"@127.0.0.1:1" {
+				t.Errorf("%s: %s = %q", name, k, env[k])
+			}
+		}
+		body, err := cli.RenderSettings(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		script := cli.ProbeScript(cfg, adapter.ProbeSpec{CanaryURL: "http://canary.example/"})
+		args := append(cli.SessionArgs("/s.json"), cli.ProbeArgs("/s.json", script)...)
+		if s := string(body) + strings.Join(args, " "); strings.Contains(s, "login-for-this-session") {
+			t.Errorf("%s: the login is in the settings or the arguments", name)
+		}
+	}
+}

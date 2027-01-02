@@ -177,7 +177,10 @@ func newHarness(t *testing.T) *harness {
 		_ = p.Close(ctx)
 	})
 	h.proxy = p
-	h.proxyURL = &url.URL{Scheme: "http", Host: addr}
+	h.proxyURL, err = url.Parse("http://" + p.Credential().Userinfo() + "@" + addr)
+	if err != nil {
+		t.Fatal(err)
+	}
 	h.caPool = x509.NewCertPool()
 	h.caPool.AddCert(p.CA().Leaf)
 	return h
@@ -198,6 +201,11 @@ func (h *harness) client(pool *x509.CertPool) *http.Client {
 		},
 		Timeout: 5 * time.Second,
 	}
+}
+
+// login is the Proxy-Authorization value the proxy accepts.
+func (h *harness) login() string {
+	return "Basic " + base64.StdEncoding.EncodeToString([]byte(h.proxy.Credential().Userinfo()))
 }
 
 func (h *harness) recv() captured {
@@ -669,7 +677,7 @@ func TestProxyWebSocket(t *testing.T) {
 	}
 	defer raw.Close()
 	_ = raw.SetDeadline(time.Now().Add(4 * time.Second))
-	fmt.Fprintf(raw, "CONNECT ws.stripe.example:443 HTTP/1.1\r\nHost: ws.stripe.example:443\r\n\r\n")
+	fmt.Fprintf(raw, "CONNECT ws.stripe.example:443 HTTP/1.1\r\nHost: ws.stripe.example:443\r\nProxy-Authorization: %s\r\n\r\n", h.login())
 	br := bufio.NewReader(raw)
 	cr, err := http.ReadResponse(br, &http.Request{Method: "CONNECT"})
 	if err != nil || cr.StatusCode != 200 {

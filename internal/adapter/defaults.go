@@ -72,10 +72,19 @@ func CAEnviron(cli *CLI, cfg SessionConfig) []string {
 // anyway.
 const NoProxy = ""
 
-// ProxyEnviron returns the proxy env pairs pointing at cfg.ProxyAddr, in
+// ProxyURL is cfg's proxy as a URL. The login goes in its userinfo, the one
+// form that curl, git, Node, Python, Go and both agent CLIs all read.
+func ProxyURL(cfg SessionConfig) string {
+	if cfg.ProxyAuth == "" {
+		return "http://" + cfg.ProxyAddr
+	}
+	return "http://" + cfg.ProxyAuth + "@" + cfg.ProxyAddr
+}
+
+// ProxyEnviron returns the proxy env pairs pointing at ProxyURL(cfg), in
 // both upper- and lower-case spellings because tools disagree.
 func ProxyEnviron(cfg SessionConfig) []string {
-	url := "http://" + cfg.ProxyAddr
+	url := ProxyURL(cfg)
 	return []string{
 		"HTTPS_PROXY=" + url,
 		"HTTP_PROXY=" + url,
